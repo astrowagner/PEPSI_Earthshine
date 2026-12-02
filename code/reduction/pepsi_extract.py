@@ -2,7 +2,11 @@
 """Extract every traced slice of a PEPSI frame and combine the slices of each order.
 
 For one raw frame this subtracts the bias (pepsi_io.load_trimmed) and a smooth
-scattered-light background measured between the orders, then sums each slice
+scattered-light background measured between the orders (ES_BG=median, the
+default: background(), medians interpolated across the orders; ES_BG=amp:
+background_amp(), clipped means fitted per amplifier, which avoids the
+0.5-ADU steps of the medians that bias the faint fibers of the DL and SKY
+frames), then sums each slice
 in a boxcar of +/- HW px (fractional edge pixels) around its trace. With the
 ~19 px slice spacing the boxcars tile each order, so the sum over slices is
 the order's total flux. Cosmic rays and bad pixels are rejected across the seven slices of a fiber
@@ -48,20 +52,26 @@ None
     ``nslice`` (slices per order and group, shape (o, 4)), ``ncr`` (rejected
     slice-rows, shape (o, 4); 0 for exposures shorter than CR_MIN_EXPTIME)
     and, with ES_SAVE_SLICES=1, the unshifted per-slice ``flux`` and ``var``
-    (shape (s, n)) with their ``order`` and ``slot``; in that mode the group
-    map is not applied and ``bg`` (median background per order, ADU/s
-    per pixel), plus header values ``exptime``, ``mjd_mid``, ``object``,
+    (shape (s, n)) with their ``order`` and ``slot`` (in that mode the group
+    map is not applied); always ``bg`` (median background per order near the
+    middle row, ADU/s per pixel), ``bg_method`` (the ES_BG value), plus
+    header values ``exptime``, ``mjd_mid``, ``object``,
     ``airmass``, ``ra2000``, ``de2000``, ``lbtra``, ``lbtde``, ``imagetyp``,
     ``crosdis`` and ``fiber``.
 """
 import os
 import sys
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import median_filter, minimum_filter1d, uniform_filter1d, binary_dilation
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pepsi_io import load_trimmed, GAIN, READ_NOISE_ADU, NROW
 
 HW, CLIP, BG_BLOCK, BG_MASK = 9.5, 6.0, 50, 11.0
+BG_METHOD = os.environ.get("ES_BG", "median")   # "median" (v0.3, background()) or "amp" (background_amp())
+AMP_COLS, AMP_ROW = 1320, 3780   # columns per amplifier; first cropped row of the upper amplifiers (detector row 5280)
+BG_SMOOTH = 5                    # "amp": running mean over this many row blocks along the dispersion
+LIT_THRESH = 0.5                 # "amp": work/blsum_<arm>.npy level above its lower envelope that counts as light
+_BG_MASKS = {}                   # "amp": per-arm cache of (row blocks, usable background columns per block)
 NO_CR = os.environ.get("ES_NO_CR", "0") == "1"   # diagnostic switch: ES_NO_CR=1 skips the cosmic-ray replacement
 CR_MIN_EXPTIME = 60.0   # s; shorter (bright) exposures are not cosmic-ray corrected, see the module docstring
 SAVE_SLICES = os.environ.get("ES_SAVE_SLICES", "0") == "1"   # also save unshifted per-slice spectra (for slice_groups.py)
@@ -103,9 +113,18 @@ def background(img, xc):
     Returns
     -------
     bg : ndarray, shape (8100, 10560), float32
-        Background in ADU; a running median (301 px) of the unmasked pixels of
-        each block of BG_BLOCK rows, linearly interpolated across masked
-        columns and between blocks.
+        Background in ADU: for each block of BG_BLOCK rows, the median of
+        each unmasked column, smoothed with a running median over 31 unmasked
+        columns, linearly interpolated across masked columns and between
+        blocks.
+
+    Notes
+    -----
+    The bias-subtracted images are whole ADU, so these medians come in steps
+    of 0.5 ADU, comparable to the per-pixel signal of the faintest fibers in
+    the 480-600 s DL and SKY frames; slices that are not traced (partial edge
+    orders, some outer blue slots) are not masked, and the interpolation runs
+    across amplifier boundaries. background_amp() addresses all three.
     """
     ncol = img.shape[1]
     mids, prof = [], []
@@ -128,6 +147,177 @@ def background(img, xc):
     f = np.clip((rows - mids[j]) / (mids[j + 1] - mids[j]), 0, 1)
     for r in rows:
         out[r] = (1 - f[r]) * prof[j[r]] + f[r] * prof[j[r] + 1]
+    return out
+
+
+def order_footprints(xc, order, slot):
+    """Return the column range of every traced order at each row, untraced edge slots included.
+
+    Each order spans from its leftmost to its rightmost traced slice, extended
+    by one slice pitch (the median spacing of its traced slices at that row)
+    for every slot of the 28 that is missing beyond its outermost traced
+    slices.
+
+    Parameters
+    ----------
+    xc, order, slot : ndarray
+        From centers(); xc has shape (s, n) for s slices and n = 8100 rows.
+
+    Returns
+    -------
+    list of (ndarray, ndarray)
+        Left and right edge columns (slice centers) of each order, each of
+        shape (n,).
+    """
+    out = []
+    for o in sorted(set(order.tolist())):
+        idx = np.flatnonzero(order == o)
+        srt = np.argsort(xc[idx, NROW // 2])
+        X, s = xc[idx][srt], slot[idx][srt]
+        pitch = np.median(np.diff(X, axis=0), axis=0)
+        rising = s[0] < s[-1]                                        # slot number increases with column
+        n_left = s[0] if rising else 27 - s[0]
+        n_right = 27 - s[-1] if rising else s[-1]
+        out.append((X[0] - n_left * pitch, X[-1] + n_right * pitch))
+    return out
+
+
+def block_bounds(nrow):
+    """Return blocks of BG_BLOCK rows that do not straddle the amplifier boundary at AMP_ROW.
+
+    Parameters
+    ----------
+    nrow : int
+        Number of rows.
+
+    Returns
+    -------
+    list of (int, int)
+        First and one-past-last row of each block; the last block of each
+        amplifier half may be shorter.
+    """
+    b = list(range(0, AMP_ROW, BG_BLOCK)) + list(range(AMP_ROW, nrow, BG_BLOCK)) + [nrow]
+    return list(zip(b[:-1], b[1:]))
+
+
+def background_masks(arm, xc, order, slot, nrow, ncol):
+    """Return the columns usable for the background in each row block (cached per arm).
+
+    A column is excluded where it lies within BG_MASK px of an order's
+    footprint (order_footprints) at either end of the block, or where the
+    median over the block of work/blsum_<arm>.npy (the summed BL frames)
+    exceeds its lower envelope (minimum over 201 px of a 15-px running median)
+    by LIT_THRESH, dilated by 3 px. The second test catches light that the
+    traces miss, such as the partial orders at the detector edges.
+
+    Parameters
+    ----------
+    arm : str
+        "r" or "b".
+    xc, order, slot : ndarray
+        From centers().
+    nrow, ncol : int
+        Image shape.
+
+    Returns
+    -------
+    blocks : list of (int, int)
+        Row blocks from block_bounds().
+    good : list of ndarray of bool, shape (ncol,)
+        Usable background columns of each block.
+    """
+    if arm in _BG_MASKS:
+        return _BG_MASKS[arm]
+    blocks = block_bounds(nrow)
+    fps = order_footprints(xc, order, slot)
+    bls = np.load(f"work/blsum_{arm}.npy", mmap_mode="r")
+    good = []
+    for r0, r1 in blocks:
+        m = np.zeros(ncol, bool)
+        for L, R in fps:
+            lo = int(np.floor(min(L[r0], L[r1 - 1]) - BG_MASK))
+            hi = int(np.ceil(max(R[r0], R[r1 - 1]) + BG_MASK))
+            m[max(lo, 0):max(min(hi + 1, ncol), 0)] = True
+        p = np.nanmedian(np.asarray(bls[r0:r1], dtype=np.float64), axis=0)
+        p = np.where(np.isfinite(p), p, np.nanmedian(p))
+        base = minimum_filter1d(median_filter(p, size=15, mode="nearest"), 201, mode="nearest")
+        lit = binary_dilation(p > base + LIT_THRESH, iterations=3)
+        good.append(~(m | lit))
+    _BG_MASKS[arm] = (blocks, good)
+    return blocks, good
+
+
+def background_amp(img, arm, xc, order, slot):
+    """Return a scattered-light and bias-offset map fitted per amplifier from clipped means.
+
+    For each row block (block_bounds) the usable columns (background_masks)
+    give a 5-sigma clipped mean over the block's rows (sigma from the MAD,
+    at least the read noise), so the estimate is not quantized like a median
+    of whole ADU. Within each amplifier (AMP_COLS columns) these means are
+    smoothed with a running median over 31 usable columns and interpolated
+    linearly across the masked columns, with constant values beyond the
+    outermost usable columns, so the amplifiers' bias offsets are never
+    interpolated across. (Polynomial fits per amplifier were tried and
+    rejected: with two or three narrow gaps per amplifier they swung by
+    several ADU at the amplifier edges.) Blocks with fewer than 20 usable
+    columns in an amplifier are filled from neighboring blocks. The block
+    maps are then averaged over BG_SMOOTH blocks along the dispersion and
+    interpolated linearly between block centers, separately below and above
+    AMP_ROW.
+
+    Parameters
+    ----------
+    img : ndarray, shape (8100, 10560)
+        Bias-subtracted image in ADU; bad pixels NaN.
+    arm : str
+        "r" or "b"; selects work/blsum_<arm>.npy for the masks.
+    xc, order, slot : ndarray
+        From centers().
+
+    Returns
+    -------
+    bg : ndarray, shape (8100, 10560), float32
+        Background in ADU.
+    """
+    nrow, ncol = img.shape
+    blocks, good = background_masks(arm, xc, order, slot, nrow, ncol)
+    cols = np.arange(ncol)
+    namp = ncol // AMP_COLS
+    prof = np.full((len(blocks), ncol), np.nan)
+    for b, ((r0, r1), g) in enumerate(zip(blocks, good)):
+        sub = img[r0:r1][:, g].astype(np.float64)
+        m0 = np.nanmedian(sub, axis=0)
+        s0 = np.maximum(1.4826 * np.nanmedian(np.abs(sub - m0), axis=0), READ_NOISE_ADU)
+        keep = np.abs(sub - m0) < 5 * s0                               # NaN pixels compare False
+        n = keep.sum(axis=0)
+        mean = np.where(keep, sub, 0.0).sum(axis=0) / np.maximum(n, 1)
+        gcols = cols[g]
+        for a in range(namp):
+            c0, c1 = a * AMP_COLS, (a + 1) * AMP_COLS
+            sel = (gcols >= c0) & (gcols < c1) & (n >= 10)
+            if sel.sum() < 20:
+                continue
+            ys = median_filter(mean[sel], size=31, mode="nearest")     # running median over 31 usable columns of this amplifier
+            prof[b, c0:c1] = np.interp(cols[c0:c1], gcols[sel], ys)    # linear across the orders, constant beyond the outer gaps
+    mids = np.array([(r0 + r1 - 1) / 2 for r0, r1 in blocks])
+    out = np.empty((nrow, ncol), np.float32)
+    for lo, hi in ((0, AMP_ROW), (AMP_ROW, nrow)):
+        bi = np.flatnonzero((mids >= lo) & (mids < hi))
+        P, mb = prof[bi], mids[bi]
+        for a in range(namp):
+            c0, c1 = a * AMP_COLS, (a + 1) * AMP_COLS
+            bad = ~np.isfinite(P[:, c0])
+            if bad.all():
+                P[:, c0:c1] = 0.0
+                print(f"warning: no background fit for amplifier {a} in rows {lo}-{hi - 1}; set to 0", flush=True)
+            elif bad.any():
+                for c in range(c0, c1):
+                    P[bad, c] = np.interp(mb[bad], mb[~bad], P[~bad, c])
+        P = uniform_filter1d(P, BG_SMOOTH, axis=0, mode="nearest")
+        rows = np.arange(lo, hi)
+        j = np.clip(np.searchsorted(mb, rows) - 1, 0, len(mb) - 2)
+        f = np.clip((rows - mb[j]) / (mb[j + 1] - mb[j]), 0, 1)[:, None]
+        out[lo:hi] = ((1 - f) * P[j] + f * P[j + 1]).astype(np.float32)
     return out
 
 
@@ -190,7 +380,7 @@ def extract(path, arm, xc, order, slot, shifts=None, group=None):
     """
     img, h = load_trimmed(path)
     t = float(h["EXPTIME"])
-    bg = background(img, xc)
+    bg = background_amp(img, arm, xc, order, slot) if BG_METHOD == "amp" else background(img, xc)
     sub = img - bg
     bad = ~np.isfinite(sub)
     sub[bad] = 0.0
@@ -263,7 +453,7 @@ def extract(path, arm, xc, order, slot, shifts=None, group=None):
     jd = float(h.get("JD-OBS", np.nan))
     extra = dict(flux=raw_slices[0], var=raw_slices[1], order=order, slot=slot) if SAVE_SLICES else {}
     return dict(**extra, spec=spec.astype(np.float32), spec_var=svar.astype(np.float32), nslice=nsl,
-                ncr=ncr, bg=bgo, exptime=t, mjd_mid=jd - 2400000.5, object=str(h.get("OBJECT", "")),
+                ncr=ncr, bg=bgo, bg_method=BG_METHOD, exptime=t, mjd_mid=jd - 2400000.5, object=str(h.get("OBJECT", "")),
                 airmass=float(h.get("AIRMASS", np.nan)), ra2000=str(h.get("RA2000", "")), de2000=str(h.get("DE2000", "")),
                 lbtra=str(h.get("LBTRA", "")), lbtde=str(h.get("LBTDE", "")), imagetyp=str(h.get("IMAGETYP", "")),
                 crosdis=str(h.get("CROSDIS", "")), fiber=str(h.get("FIBER", "")))
