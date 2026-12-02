@@ -10,7 +10,9 @@ image-slicer tracing and a ThAr-based assignment of slices to fiber images, extr
 blaze, echelle wavelength calibration, telluric mapping, differential products
 (DL - SKY, co-adds, broad-band ratio), solar-line velocities against the bright limb and
 against solar flux atlases, the earthshine fraction and the residual scattered-light
-correction. **Status: preliminary (reduction v0.3).** No data are included.
+correction. **Status: preliminary (reduction v0.5: amplifier-wise scattered-light
+background since v0.4; fibers F1, F3 and F4 registered to F2 with the bright-limb spectra
+since v0.5).** No data are included.
 
 ## Layout
 
@@ -37,13 +39,17 @@ bash code/reduction/run_reduction_20261130.sh
 
 `run_reduction_20261130.sh` lists and runs the steps in order: per-slice ThAr extraction
 and `slice_groups.py`, `run_extract_all.sh`, `make_frame_log.py`, `make_blaze.py`,
-`wavecal_global_search.py`, `wavecal_echelle.py`, `wavecal_check.py`,
+`wavecal_global_search.py`, `wavecal_echelle.py`, `wavecal_register.py` (fiber
+registration) and `qa_wavecal_register.py` (its checks on independent frames),
+`wavecal_check.py`,
 `qa_telluric_map.py`, `velocity_model_table.py`, `make_products.py`,
 `measure_velocities.py`, `velocity_global.py`, `scattered_light.py`, `diag_halves.py`,
 `diag_o2_floor.py`, `qa_plots.py` and `finalize_frame_log.py`. The tracing and slice-offset
 products (`work/traces_<arm>.npz`, `work/slice_shifts_<arm>.npz`, from `pepsi_trace.py`
 and `measure_slice_shifts_thar.py`) and the ThAr line list (`work/linelists/`) are inputs
-to the run.
+to the run. `ES_FROM=<step>` starts the run at a named step; `make_rerun_root.sh`
+prepares a new folder for such a rerun from a finished one, and `output_digest.py` lists
+content checksums with which two runs can be compared.
 
 ## Further Analysis and Figures
 
@@ -57,6 +63,9 @@ to the run.
 | `earth_moon_views.py` | Rendered views of the Earth seen from the Moon and of the Moon seen from LBT at the start, middle and end of the sequence (needs `global-land-mask`) |
 | `paper_figures.py`, `paper_tables.py` | Figures and tables of the draft manuscript |
 | `diag_cr_blue.py` | Cosmic-ray replacement test on the bright frames |
+| `diag_background.py`, `run_extract_bgamp.sh` | Comparison of two scattered-light background models |
+| `compare_versions.py`, `compare_figure_data.py` | Comparison of two reductions and of two versions of the full-spectrum figure data |
+| `package_release.py` | Zip and checksums of a preliminary release |
 | `quicklook_*.py` | Quick looks made during the night |
 
 ## Conventions

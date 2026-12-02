@@ -4,9 +4,11 @@
 Steps (reduction note section 6):
 
 1. 1D spectra: every science frame's extracted count rates (ADU/s, not
-   blaze-corrected), variance and vacuum wavelengths in the LBT frame, one
+   blaze-corrected), variance and vacuum wavelengths in the LBT frame (F1,
+   F3 and F4 registered to F2 with the BL spectra, es_common.wavecal()), one
    FITS file per frame (all four fibers of both sides). The per-arm
-   calibration file holds the wavelength solution and the blaze function.
+   calibration file holds the wavelength solution (registered and ThAr-only
+   coefficients) and the blaze function.
 2. DL - SKY(t_DL): for each DL frame and fiber, SKY interpolated linearly in
    time between the bracketing SKY frames (count rates, so the 480 s and 600 s
    exposures combine directly). The first DL precedes every SKY frame, so the
@@ -43,6 +45,7 @@ None
     Writes the FITS files described above and prints a summary of DL, SKY and
     DL - SKY levels per arm and fiber.
 """
+import functools
 import os
 import sys
 import numpy as np
@@ -71,15 +74,60 @@ def hdr_common(h, arm):
     h["PROGRAM"] = ("LD-2026B-002", "LBT DDT earthshine program")
     h["ARM"] = (E.ARMS[arm], "PEPSI arm")
     h["CROSDIS"] = ("6: 7419 - 9067" if arm == "r" else "3: 4800 - 5441", "cross disperser")
-    h["BUNIT"] = ("ADU/s", "count rate per detector row, not blaze-corrected")
+    h["BUNIT"] = ("ADU/s", "count rate per row, not blaze-corrected")
     h["GAIN"] = (E.GAIN, "e-/ADU")
-    h["WAVEUNIT"] = ("Angstrom", "vacuum, LBT observatory frame, no velocity correction")
-    h["AXES"] = ("(order, group, row)", "numpy order; FITS NAXIS1=row, NAXIS2=group, NAXIS3=order")
+    h["WAVEUNIT"] = ("Angstrom", "vacuum, LBT frame, no velocity correction")
+    h["AXES"] = ("(order, group, row)", "NAXIS1=row, NAXIS2=group, NAXIS3=order")
     h["NORDER"] = (len(E.ORDERS), "complete echelle orders kept")
     for k, g in enumerate(range(4)):
-        h[f"GROUP{g}"] = (E.FIBER_LABEL[arm][g], "fiber label of extracted group (F1-F4, same fiber in both arms)")
+        h[f"GROUP{g}"] = (E.FIBER_LABEL[arm][g], "fiber of extracted group (same in both arms)")
     h["FIBERS"] = ("SX/DX object/sky identity of F1-F4 not yet known", "see README")
-    h["PIPELINE"] = ("earthshine_dl preliminary v0.1", "Claude reduction, 2026-12-02")
+    h["PIPELINE"] = ("LD-2026B-002 preliminary v0.5", "Claude reduction, 2026-12-02")
+    h["BGMETHOD"] = (bg_method(arm), "extraction background (pepsi_extract.py ES_BG)")
+    h["WREGIST"] = (wave_register(arm), "fibers registered to F2 (wavecal_register.py)")
+
+
+def bg_method(arm):
+    """Return the background method recorded in the arm's science extractions.
+
+    Parameters
+    ----------
+    arm : str
+        "r" or "b".
+
+    Returns
+    -------
+    str
+        The ``bg_method`` of the first science frame in es_common.EXTRACT
+        ("amp" or "median"); "median" for extractions made before the key
+        existed (v0.3); "unknown" if no frame is found.
+    """
+    import glob
+    fs = sorted(glob.glob(f"{E.EXTRACT}/{E.PREFIX[arm]}.20261130.0*.npz"))
+    if not fs:
+        return "unknown"
+    z = np.load(fs[0], allow_pickle=True)
+    return str(z["bg_method"]) if "bg_method" in z.files else "median"
+
+
+@functools.lru_cache(maxsize=None)
+def wave_register(arm):
+    """Return which fibers' wavelength solutions are registered to F2.
+
+    Parameters
+    ----------
+    arm : str
+        "r" or "b".
+
+    Returns
+    -------
+    str
+        Fibers with at least one registered order, e.g. "F1,F3,F4", or
+        "none" (es_common.wavecal()).
+    """
+    reg = E.wavecal(arm)["registered"]
+    fib = [E.FIBER_LABEL[arm][g] for g in range(4) if reg[:, g].any()]
+    return ",".join(sorted(fib)) if fib else "none"
 
 
 def write(path, hdus):
@@ -166,11 +214,14 @@ def main(outdir):
             fits.Column(name="M", format="J", array=wc["m"]),
             fits.Column(name="LAMBDA_CEN", format="4D", array=np.array([[np.exp(c[3]) for c in wc["coef"][i]] for i in range(len(E.ORDERS))])),
             fits.Column(name="COEF", format="16D", array=wc["coef"].reshape(len(E.ORDERS), 16)),
+            fits.Column(name="COEF_THAR", format="16D", array=wc["coef_thar"].reshape(len(E.ORDERS), 16)),
+            fits.Column(name="REGISTERED", format="4L", array=wc["registered"]),
             fits.Column(name="RMS_MS", format="4D", array=wc["rms_ms"]),
             fits.Column(name="NLINES", format="4J", array=wc["nlines"]),
             fits.Column(name="FLAG", format="4J", array=wc["flag"])], name="WAVECAL")
         tab.header["COMMENT"] = "COEF: per group 4 np.polyval coefficients of ln(lambda/A) in t=(row-4050)/4050"
-        tab.header["COMMENT"] = "FLAG: 0 own ThAr lines, 1 refined after lag transfer, 2 transferred from seed group"
+        tab.header["COMMENT"] = "COEF = COEF_THAR (ThAr fit) - v(t)/c where REGISTERED: offset from F2 in BL"
+        tab.header["COMMENT"] = "RMS_MS, NLINES, FLAG: ThAr fit; FLAG 0 own lines, 1 refined after lag transfer, 2 transferred"
         write(os.path.join(outdir, "calib", f"wavecal_blaze_{arm}.fits"),
               [ph, fits.ImageHDU(wave, name="WAVE"), fits.ImageHDU(bz.astype(np.float32), name="BLAZE"), tab])
 
@@ -183,7 +234,7 @@ def main(outdir):
             h["ORIGFILE"] = (r["file"], "raw frame")
             h["OBJECT"] = r["object"]
             h["HNOTE"] = (r["note"], "header NOTE of the raw frame")
-            h["TARGET"] = (r["target"], "from the executed sequence (reduction note sec. 3)")
+            h["TARGET"] = (r["target"], "executed sequence (reduction note sec. 3)")
             h["VISIT"] = (int(r["visit"]), "visit / DL / SKY number within the target class")
             h["EXPTIME"] = (float(r["exptime_s"]), "s")
             h["MID-UT"] = (r["mid_ut"], "mid-exposure UTC (JD-OBS)")
@@ -213,7 +264,7 @@ def main(outdir):
             h["MJD-MID"] = r["mjd"]
             h["SKYA"] = (sky[a]["names"][0], "SKY frame a"); h["SKYB"] = (sky[b]["names"][0], "SKY frame b")
             h["SKYW"] = (float(w), "SKY = (1-w) SKYA + w SKYB")
-            h["SKYEXTRP"] = (bool(extr), "T: DL outside the SKY time range, nearest SKY used")
+            h["SKYEXTRP"] = (bool(extr), "T: DL outside SKY times, nearest SKY used")
             write(os.path.join(outdir, "dl_minus_sky", f"{r['name']}_dlsky.fits"),
                   [ph, fits.ImageHDU(d.astype(np.float32), name="FLUX"), fits.ImageHDU(dv.astype(np.float32), name="VAR"),
                    fits.ImageHDU(wave, name="WAVE")])
@@ -271,7 +322,7 @@ def main(outdir):
         Rb[lowbl(bl_mean, BIN)[None].repeat(Rb.shape[0], 0)] = np.nan
         ph = fits.PrimaryHDU(); h = ph.header; hdr_common(h, arm)
         h["BUNIT"] = ("ratio", "(DL - SKY) / BL(t_DL), count rates")
-        h["SMOOTH"] = (SMOOTH, "boxcar rows applied to numerator and denominator")
+        h["SMOOTH"] = (SMOOTH, "boxcar rows, numerator and denominator")
         h["BINROWS"] = (BIN, "rows per bin after smoothing")
         for k, n in enumerate(names):
             h[f"PLANE{k}"] = (n, "DL frame of this plane")

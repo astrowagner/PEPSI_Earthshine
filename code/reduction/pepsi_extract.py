@@ -2,11 +2,11 @@
 """Extract every traced slice of a PEPSI frame and combine the slices of each order.
 
 For one raw frame this subtracts the bias (pepsi_io.load_trimmed) and a smooth
-scattered-light background measured between the orders (ES_BG=median, the
-default: background(), medians interpolated across the orders; ES_BG=amp:
-background_amp(), clipped means fitted per amplifier, which avoids the
-0.5-ADU steps of the medians that bias the faint fibers of the DL and SKY
-frames), then sums each slice
+scattered-light background measured between the orders (ES_BG=amp, the
+default since v0.4: background_amp(), clipped means interpolated within
+each amplifier; ES_BG=median reproduces v0.3: background(), medians of
+whole-ADU pixels, whose 0.5-ADU steps bias the faint fibers of the DL and
+SKY frames), then sums each slice
 in a boxcar of +/- HW px (fractional edge pixels) around its trace. With the
 ~19 px slice spacing the boxcars tile each order, so the sum over slices is
 the order's total flux. Cosmic rays and bad pixels are rejected across the seven slices of a fiber
@@ -67,7 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pepsi_io import load_trimmed, GAIN, READ_NOISE_ADU, NROW
 
 HW, CLIP, BG_BLOCK, BG_MASK = 9.5, 6.0, 50, 11.0
-BG_METHOD = os.environ.get("ES_BG", "median")   # "median" (v0.3, background()) or "amp" (background_amp())
+BG_METHOD = os.environ.get("ES_BG", "amp")      # "amp" (default since v0.4, background_amp()) or "median" (v0.3, background())
 AMP_COLS, AMP_ROW = 1320, 3780   # columns per amplifier; first cropped row of the upper amplifiers (detector row 5280)
 BG_SMOOTH = 5                    # "amp": running mean over this many row blocks along the dispersion
 LIT_THRESH = 0.5                 # "amp": work/blsum_<arm>.npy level above its lower envelope that counts as light

@@ -182,7 +182,7 @@ def main(outdir):
             ph = fits.PrimaryHDU(); h = ph.header; MP.hdr_common(h, arm)
             h["DLFRAME"] = (n + ".fits.gz", "DL frame")
             h["SCATCORR"] = ("DL-SKY - (1-f_E) P T(0)", "P: cubic scaling BL(t) to DL-SKY")
-            h["F_E"] = (round(fe_lin(mjd[n]), 4), "earthshine fraction of DL-SKY used (linear f_E(t))")
+            h["F_E"] = (round(fe_lin(mjd[n]), 4), "earthshine fraction used (linear f_E(t))")
             h["F_E_ERR"] = (round(fe_lin_err(mjd[n]), 4), "statistical; assumes the v_DL - v_BL model")
             MP.write(os.path.join(outdir, "dl_minus_sky_corr", f"{n}_dlsky_corr.fits"),
                      [ph, fits.ImageHDU(corr[j].astype(np.float32), name="FLUX"), fits.ImageHDU(V[j].astype(np.float32), name="VAR"),
@@ -194,7 +194,7 @@ def main(outdir):
         ph = fits.PrimaryHDU(); h = ph.header; MP.hdr_common(h, arm)
         h["NCOMBINE"] = len(names)
         h["SCATCORR"] = ("DL-SKY - (1-f_E) P T(0)", "see README")
-        h["F_E"] = ("per frame", "linear f_E(t) from velocity_global.py, see the frame files")
+        h["F_E"] = ("per frame", "f_E(t) of velocity_global.py; see frame files")
         MP.write(os.path.join(outdir, "dl_minus_sky_corr", f"coadd_dlsky_corr_{arm}.fits"),
                  [ph, fits.ImageHDU(co.astype(np.float32), name="FLUX"), fits.ImageHDU(cov.astype(np.float32), name="VAR"),
                   fits.ImageHDU(wave, name="WAVE")])

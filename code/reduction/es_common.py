@@ -20,7 +20,9 @@ Conventions used by every product:
   gives the arm-independent names F1-F4 (F1 = red group 0 = blue group 3).
   Which of F1-F4 are the SX/DX object and sky fibers is not known yet.
 - Wavelengths are vacuum Angstrom in the LBT (observatory) frame; no
-  barycentric or other velocity correction is applied.
+  barycentric or other velocity correction is applied. F2 keeps its ThAr
+  solution; F1, F3 and F4 are registered to F2 with the BL spectra when
+  work/wavecal_register_<arm>.npz exists (wavecal(), wavecal_register.py).
 """
 import csv
 import os
@@ -81,34 +83,87 @@ def load_spec(name):
     return z["spec"][ORDERS].astype(np.float64), z["spec_var"][ORDERS].astype(np.float64)
 
 
-def wavecal(arm):
+def wavecal(arm, register=None):
     """Return the wavelength solution of one arm on the 15 complete orders.
+
+    The ThAr solutions (work/wavecal_<arm>.npz, wavecal_echelle.py) are put on
+    the F2 scale with the fiber registration (work/wavecal_register_<arm>.npz,
+    wavecal_register.py) when that file exists: ln(lambda) = ln(lambda_ThAr) -
+    v(t)/c for every registered order and group, with v(t) the cubic offset of
+    the group from F2 measured on the BL spectra.
 
     Parameters
     ----------
     arm : str
         "r" or "b".
+    register : bool, str or None, default None
+        Registration to apply. None applies work/wavecal_register_<arm>.npz
+        if it exists, unless $ES_NO_REGISTER is set (to anything but "" or
+        "0"); False applies none (ThAr solutions only); True applies that
+        file, which must exist; a str is the path of the registration file to
+        apply. A registration file measured against other ThAr coefficients
+        than those in work/wavecal_<arm>.npz raises ValueError.
 
     Returns
     -------
     dict
         ``wave`` (shape (15, 4, n); vacuum Angstrom, LBT frame), ``m`` (echelle
         order numbers, shape (15,)), ``coef`` (shape (15, 4, 4); np.polyval
-        coefficients of ln(lambda) in t = (row - 4050) / 4050), ``rms_ms``,
-        ``nlines`` and ``flag`` (shape (15, 4); flag 0 = solved from its own
-        ThAr lines, 1 = refined after transfer, 2 = transferred from the seed
-        group with the fitted row lag).
+        coefficients of ln(lambda) in t = (row - 4050) / 4050, registered),
+        ``coef_thar`` (the same for the ThAr solutions alone), ``rms_ms``,
+        ``nlines`` and ``flag`` (shape (15, 4); ThAr fit; flag 0 = solved
+        from its own ThAr lines, 1 = refined after transfer, 2 = transferred
+        from the seed group with the fitted row lag), ``registered`` (bool,
+        shape (15, 4); True where the registration shifted the solution) and
+        ``register_file`` (path of the applied registration, "" if none).
     """
     z = np.load(f"{ROOT}/work/wavecal_{arm}.npz")
-    coef = z["coef"][ORDERS]
+    coef_thar = z["coef"][ORDERS]
+    coef = coef_thar.copy()
+    reg = np.zeros(coef.shape[:2], bool)
+    path = ""
+    if register is None:
+        default = f"{ROOT}/work/wavecal_register_{arm}.npz"
+        if os.path.exists(default) and os.environ.get("ES_NO_REGISTER", "") in ("", "0"):
+            path = default
+    elif register is True:
+        path = f"{ROOT}/work/wavecal_register_{arm}.npz"
+    elif isinstance(register, str):
+        path = register
+    if path:
+        zr = np.load(path)
+        if str(zr["kind"]) != "registration" or str(zr["arm"]) != arm:
+            raise ValueError(f"{path} is not a registration file of arm {arm}")
+        if not np.array_equal(zr["thar_coef"], coef_thar, equal_nan=True):
+            raise ValueError(f"{path} was measured against other ThAr solutions than {ROOT}/work/wavecal_{arm}.npz")
+        reg = zr["registered"].astype(bool)
+        coef[reg] = coef_thar[reg] - zr["v_coef"][reg] / C_KMS
+    return dict(wave=wave_from_coef(coef), m=z["m"][ORDERS], coef=coef, coef_thar=coef_thar, rms_ms=z["rms_ms"][ORDERS],
+                nlines=z["nlines"][ORDERS], flag=z["flag"][ORDERS], registered=reg, register_file=path)
+
+
+def wave_from_coef(coef):
+    """Return the wavelengths of every row from ln(lambda) polynomial coefficients.
+
+    Parameters
+    ----------
+    coef : ndarray, shape (o, g, d)
+        np.polyval coefficients of ln(lambda / A) in t = (row - 4050) / 4050
+        for o orders and g groups, polynomial degree d - 1.
+
+    Returns
+    -------
+    ndarray, shape (o, g, n)
+        Wavelengths (A) of rows 0 ... n - 1 (n = 8100); NaN where a
+        coefficient is not finite.
+    """
     t = (np.arange(NROW) - Y0) / Y0
-    wave = np.full((len(ORDERS), 4, NROW), np.nan)
-    for i in range(len(ORDERS)):
-        for g in range(4):
+    wave = np.full(coef.shape[:2] + (NROW,), np.nan)
+    for i in range(coef.shape[0]):
+        for g in range(coef.shape[1]):
             if np.all(np.isfinite(coef[i, g])):
                 wave[i, g] = np.exp(np.polyval(coef[i, g], t))
-    return dict(wave=wave, m=z["m"][ORDERS], coef=coef, rms_ms=z["rms_ms"][ORDERS],
-                nlines=z["nlines"][ORDERS], flag=z["flag"][ORDERS])
+    return wave
 
 
 def blaze(arm):

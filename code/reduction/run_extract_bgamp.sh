@@ -7,10 +7,12 @@
 # Runs pepsi_extract.py with ES_BG=amp (background_amp(): clipped means,
 # per-amplifier interpolation, full-footprint and BL-light masks) on the 17
 # red and 17 blue raw science frames of 2026-11-30 UT, for comparison with
-# the default median background of work/extract/. Nothing in work/extract/ is
-# changed. Frames whose output already exists are skipped, so an interrupted
-# run can be resumed (each extraction needs about 4 GB of memory; run one at
-# a time).
+# the median background of work/extract/ (written for the v0.3/v0.4
+# comparison, when the median background was the default; since v0.4 the
+# amplifier-wise background is the default and run_extract_all.sh writes the
+# same extractions to work/extract/). Nothing in work/extract/ is changed.
+# Frames whose output already exists are skipped, so an interrupted run can
+# be resumed (each extraction needs about 4 GB of memory; run one at a time).
 #
 # Usage:
 #   bash run_extract_bgamp.sh
