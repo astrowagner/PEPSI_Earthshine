@@ -48,7 +48,8 @@ Returns
 None
     Writes OUTDIR/fig_full_spectrum_{red,blue}.{png,pdf},
     OUTDIR/fig_full_spectrum_{red,blue}_orders.pdf,
-    OUTDIR/fig_full_spectrum_blue_red.{png,pdf} and
+    OUTDIR/fig_full_spectrum_blue_red.{png,pdf} with
+    OUTDIR/fig_full_spectrum_blue_red_data.csv (exactly the plotted values), and
     OUTDIR/full_spectrum_{red,blue}_data.csv.gz (column shown_in_overview
     marks the rows drawn in the overview), and prints the masking statistics
     per order.
@@ -380,6 +381,43 @@ def draw_ratio(ax, ords, cuts, legend=True, note=None):
         ax.text(0.995, 0.115, note, transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color="0.25")
 
 
+def write_figure_csv(store, path):
+    """Write exactly the values drawn in the four-panel blue/red figure.
+
+    One row per detector row drawn in the figure (row_type "row": the four
+    continuum-normalized spectra before the display offsets of 0, -1.1, -2.2
+    and -3.3, and the 9-row boxcar ratio drawn in gray) and one row per 1 A
+    bin of the ratio drawn in black (row_type "bin_1A"; wavelength = median
+    wavelength of the rows in the bin). Empty fields are NaN or not
+    applicable.
+
+    Parameters
+    ----------
+    store : dict
+        "r" and "b" -> (ords, cuts) as built in main().
+    path : str
+        Output CSV.
+    """
+    cols = ["arm", "order_m", "row_type", "wavelength_vac_A", "bl_norm", "dl_norm", "sky_norm", "dlsky_norm_boxcar5",
+            "ratio_norm_boxcar9", "ratio_median_1A"]
+    fmt = lambda x: "" if not np.isfinite(x) else f"{x:.5f}"   # noqa: E731
+    with open(path, "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(cols)
+        for arm in ("b", "r"):
+            ords, cuts = store[arm]
+            for j, (i, m, d) in enumerate(ords):
+                show = (d["w"] >= cuts[j][0]) & (d["w"] <= cuts[j][1])
+                o = np.flatnonzero(show)
+                o = o[np.argsort(d["w"][o])]
+                for k in o:
+                    wr.writerow([E.ARMS[arm], m, "row", f"{d['w'][k]:.4f}", *(fmt(d["norm"][lab][k]) for lab in LABELS),
+                                 fmt(d["ratio"][k]), ""])
+                wb, yb = binned(d["w"], np.where(show, d["ratio"], np.nan), BIN_A)
+                for x, y in zip(wb, yb):
+                    wr.writerow([E.ARMS[arm], m, "bin_1A", f"{x:.4f}", "", "", "", "", "", fmt(y)])
+
+
 def combined_figure(store, outdir, cmap):
     """Write the four-panel figure: blue spectra, blue ratio, red ratio, red spectra (top to bottom).
 
@@ -398,7 +436,8 @@ def combined_figure(store, outdir, cmap):
     Returns
     -------
     None
-        Writes OUTDIR/fig_full_spectrum_blue_red.{png,pdf}.
+        Writes OUTDIR/fig_full_spectrum_blue_red.{png,pdf} and
+        OUTDIR/fig_full_spectrum_blue_red_data.csv (write_figure_csv).
     """
     fig = plt.figure(figsize=(18, 17))
     gs = fig.add_gridspec(5, 1, height_ratios=[3, 1.5, 0.32, 1.5, 3], hspace=0.06)
@@ -423,6 +462,7 @@ def combined_figure(store, outdir, cmap):
     for ext in ("png", "pdf"):
         fig.savefig(os.path.join(outdir, f"fig_full_spectrum_blue_red.{ext}"), dpi=200)
     plt.close(fig)
+    write_figure_csv(store, os.path.join(outdir, "fig_full_spectrum_blue_red_data.csv"))
 
 
 def main(outdir):

@@ -23,7 +23,7 @@ Running the scripts creates `work/`, `reduced_local/`, `logs/` and `plots_local/
 
 ## Requirements
 
-Python 3.10 or later with NumPy, SciPy, Astropy and Matplotlib (`requirements.txt`).
+Python 3.10 or later with NumPy, SciPy, Astropy and Matplotlib; `earth_moon_views.py` also needs `global-land-mask` (`requirements.txt`).
 
 ## Running the Reduction
 
@@ -53,7 +53,8 @@ to the run.
 | `velocity_model_check.py` | Independent recomputation of the velocity model from light-path rates (astropy ephemeris) |
 | `fiber_identity.py` | Per-fiber flux table used to identify target and sky fibers |
 | `share_o2_velocity_figs.py` | Cleaned O2 A band figure and velocity-shift figures with their data tables |
-| `share_full_spectrum.py` | Full-spectrum two-panel figures for all orders of both arms, and the four-panel blue/red figure |
+| `share_full_spectrum.py` | Full-spectrum two-panel figures for all orders of both arms, the four-panel blue/red figure and a CSV of exactly its plotted values |
+| `earth_moon_views.py` | Rendered views of the Earth seen from the Moon and of the Moon seen from LBT at the start, middle and end of the sequence (needs `global-land-mask`) |
 | `paper_figures.py`, `paper_tables.py` | Figures and tables of the draft manuscript |
 | `diag_cr_blue.py` | Cosmic-ray replacement test on the bright frames |
 | `quicklook_*.py` | Quick looks made during the night |
