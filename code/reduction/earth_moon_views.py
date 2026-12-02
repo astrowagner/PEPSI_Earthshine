@@ -25,6 +25,8 @@ renders from astropy's built-in solar-system ephemeris:
    the solar zenith angle and the night side at NIGHT (12%) of full
    brightness. The sub-lunar point (+), the sub-solar point (yellow star,
    when visible) and LBT (red dot) are marked, with a 30-deg graticule.
+   The same view is also drawn from the land mask alone, in brighter colors
+   (LANDMAP_COLORS), so the continents are easy to identify.
 2. The Moon's face seen from LBT, with north up and east to the left (sky
    orientation). The albedo comes from the LROC-based color map of the NASA
    SVS CGI Moon Kit (simple cylindrical, 0 deg longitude at the center),
@@ -69,9 +71,11 @@ GOES_DIR : str, optional
 Returns
 -------
 None
-    Writes OUTDIR/earth_from_moon_{start,middle,end}.png,
+    Writes OUTDIR/earth_from_moon_{start,middle,end}.png (GOES imagery),
+    OUTDIR/earth_from_moon_map_{start,middle,end}.png (land map; without GOES
+    images it is written as earth_from_moon_*.png instead),
     OUTDIR/moon_from_lbt_{start,middle,end}.png, OUTDIR/earth_moon_views.png
-    (all six in one figure) and OUTDIR/earth_moon_geometry.csv (sub-lunar and
+    (all in one figure: GOES Earth, land-map Earth and Moon rows) and OUTDIR/earth_moon_geometry.csv (sub-lunar and
     sub-solar points, illuminated fractions, bright-limb position angle and
     the Moon's angular diameter at each time, and the selenographic
     coordinates of the sub-observer point and of the planned BL and DL
@@ -102,6 +106,8 @@ NPIX = 900
 EARTHSHINE = 0.16                       # earthshine term, fraction of the sunlit peak (display only; real earthshine is far fainter)
 EARTHSHINE_TINT = (0.85, 0.90, 1.00)    # RGB weights of the earthshine term (bluish, as earthshine is bluer than moonlight)
 NIGHT = 0.12
+LANDMAP_COLORS = ((0.05, 0.16, 0.42), (0.36, 0.44, 0.22), (0.92, 0.94, 0.96))   # ocean, land, ice of the land-map views
+FILL_COLORS = ((0.04, 0.10, 0.22), (0.40, 0.36, 0.26), (0.85, 0.87, 0.90))      # muted, close to GeoColor, for areas GOES misses
 GOES_SATS = (("GOES19", -75.0), ("GOES18", -137.0))   # file tag and ABI fixed-grid projection origin longitude (deg)
 GOES_SCAN = {"start": "20263341010", "middle": "20263341120", "end": "20263341220"}   # full-disk scan start, YYYYDDDHHMM UT
 GOES_NPIX = 1808          # full-disk image size, px
@@ -215,7 +221,7 @@ def goes_sample(img, lat, lon, lon0):
     return np.where(ok[:, None], rgb, 0.0), w, cosv
 
 
-def earth_view(t, goes=None):
+def earth_view(t, goes=None, colors=FILL_COLORS):
     """Render the Earth's face toward the Moon.
 
     Parameters
@@ -226,6 +232,9 @@ def earth_view(t, goes=None):
         GOES images (shape (GOES_NPIX, GOES_NPIX, 3), sRGB in [0, 1]) with
         their projection origin longitudes (deg); None for the land-mask
         drawing only.
+    colors : tuple of 3 RGB tuples, default FILL_COLORS
+        Ocean, land and ice colors of the land-mask drawing (LANDMAP_COLORS
+        for the land-map views).
 
     Returns
     -------
@@ -252,9 +261,9 @@ def earth_view(t, goes=None):
     land[disk] = globe.is_land(lat[disk], lon[disk])
     ice = land & ((lat < -60) | ((lat > 59) & (lon > -75) & (lon < -10)))
     rgb = np.zeros(X.shape + (3,))
-    rgb[:] = (0.04, 0.10, 0.22)                              # muted colors, close to GeoColor where the two meet
-    rgb[land] = (0.40, 0.36, 0.26)
-    rgb[ice] = (0.85, 0.87, 0.90)
+    rgb[:] = colors[0]
+    rgb[land] = colors[1]
+    rgb[ice] = colors[2]
     cosz = np.sum(P * s, axis=-1)
     day = np.clip(cosz, 0, 1) ** 0.7
     twilight = np.clip((cosz + 0.1) / 0.1, 0, 1) * 0.06
@@ -532,7 +541,8 @@ def main(outdir, moon_map=None, goes_dir=None):
     loc = EarthLocation.from_geodetic(LBT_LON * u.deg, LBT_LAT * u.deg, LBT_H * u.m)
     t0, t1 = Time(TIMES["start"], scale="utc"), Time(TIMES["end"], scale="utc")
     times = {"start": t0, "middle": t0 + (t1 - t0) / 2, "end": t1}
-    big, axs = plt.subplots(2, 3, figsize=(15, 10.6))
+    panels = (["earth"] if any(goes.values()) else []) + ["map", "moon"]   # GOES Earth (if any), land-map Earth, Moon
+    big, axs = plt.subplots(len(panels), 3, figsize=(15, 5.25 * len(panels) + 0.1))
     credit = ("Earth: GOES-19 and GOES-18 GeoColor, NOAA/NESDIS/STAR. " if goes_dir else "") + \
              ("Moon: NASA SVS CGI Moon Kit (LRO LROC and LOLA). " if tex is not None else "") + \
              "Geometry: astropy built-in ephemeris; lunar orientation: IAU WGCCRE 2015."
@@ -540,7 +550,8 @@ def main(outdir, moon_map=None, goes_dir=None):
     rows = []
     for k, (tag, t) in enumerate(times.items()):
         ut = t.utc.isot[11:19]
-        img, ie = earth_view(t, goes[tag])
+        img, ie = earth_view(t, goes[tag], FILL_COLORS)
+        img_map, _ = earth_view(t, None, LANDMAP_COLORS)
         imm, im = moon_view(t, loc, tex, tex_norm)
         rows.append(dict(time=tag, ut=t.utc.isot[:19], sublunar_lat=f"{ie['sublunar'][0]:.2f}", sublunar_lon=f"{ie['sublunar'][1]:.2f}",
                          subsolar_lat=f"{ie['subsolar'][0]:.2f}", subsolar_lon=f"{ie['subsolar'][1]:.2f}",
@@ -554,15 +565,16 @@ def main(outdir, moon_map=None, goes_dir=None):
               f"diameter {im['diam']:.2f} arcmin; sub-observer selenographic {im['subobs'][0]:+.2f}, {im['subobs'][1]:+.2f}; "
               f"BL at {im['seleno']['BL'][0]:+.1f}, {im['seleno']['BL'][1]:+.1f}; DL at {im['seleno']['DL'][0]:+.1f}, "
               f"{im['seleno']['DL'][1]:+.1f}; Earth disk from GOES {ie['goes']:.3f}")
-        for target, axes_list in (("earth", [None, axs[0, k]]), ("moon", [None, axs[1, k]])):
+        for p_i, target in enumerate(panels):
+            axes_list = [None, axs[p_i, k]]
             for ax in axes_list:
                 own = ax is None
                 if own:
                     fig, ax = plt.subplots(figsize=(6.2, 6.7))
                 fs = 8 if own else 7
                 ax.set_facecolor("black")
-                if target == "earth":
-                    ax.imshow(img, extent=[-1, 1, -1, 1], origin="upper")
+                if target in ("earth", "map"):
+                    ax.imshow(img if target == "earth" else img_map, extent=[-1, 1, -1, 1], origin="upper")
                     with np.errstate(invalid="ignore"):
                         ax.contour(np.linspace(-1, 1, NPIX), np.linspace(1, -1, NPIX), ie["lat"], levels=np.arange(-60, 61, 30),
                                    colors="w", linewidths=0.4, alpha=0.35)
@@ -574,9 +586,10 @@ def main(outdir, moon_map=None, goes_dir=None):
                         ax.plot(*ie["sun_xy"], "*", color="gold", ms=14, mec="k", mew=0.5)
                     if ie["lbt_xy"]:
                         ax.plot(*ie["lbt_xy"], "o", color="red", ms=6, mec="w", mew=0.8)
-                    ax.set_title(f"Earth Seen From the Moon, {ut} UT ({tag.capitalize()})", fontsize=11 if own else 10, color="k")
+                    ttl = "Earth Seen From the Moon" if target == "earth" else "Earth From the Moon (Land Map)"
+                    ax.set_title(f"{ttl}, {ut} UT ({tag.capitalize()})", fontsize=11 if own else 10, color="k")
                     src = (f"GOES-19/18 GeoColor (NOAA/NESDIS STAR), {GOES_SCAN[tag][7:9]}:{GOES_SCAN[tag][9:11]} UT Scans\n"
-                           "True Color by Day; IR Clouds and City Lights by Night") if goes[tag] else \
+                           "True Color by Day; IR Clouds and City Lights by Night") if target == "earth" else \
                         "Land Mask Only, No Clouds; Night Side at 12%"
                     ax.text(0.02, 0.02, f"Sub-Lunar Point (+) {ie['sublunar'][0]:+.1f}°, {ie['sublunar'][1]:+.1f}°\n"
                             f"Illuminated Fraction {ie['frac']:.2f}\nRed: LBT; Star: Sub-Solar Point\n{src}",
@@ -610,12 +623,16 @@ def main(outdir, moon_map=None, goes_dir=None):
                 if own:
                     fig.text(0.5, 0.008, credit, ha="center", va="bottom", fontsize=5.5, color="0.3", wrap=True)
                     fig.tight_layout(rect=(0, 0.03, 1, 1))
-                    name = "earth_from_moon" if target == "earth" else "moon_from_lbt"
+                    name = {"earth": "earth_from_moon", "moon": "moon_from_lbt",
+                            "map": "earth_from_moon_map" if "earth" in panels else "earth_from_moon"}[target]
                     fig.savefig(os.path.join(outdir, f"{name}_{tag}.png"), dpi=150, facecolor="white")
                     plt.close(fig)
-    big.suptitle("Earth's Face Toward the Moon (Top) and the Moon Seen From LBT (Bottom), 2026 November 30 UT", fontsize=13)
+    big.suptitle("Earth's Face Toward the Moon: GOES Imagery (Top) and Land Map (Middle); the Moon Seen From LBT (Bottom), "
+                 "2026 November 30 UT" if "earth" in panels else
+                 "Earth's Face Toward the Moon (Top) and the Moon Seen From LBT (Bottom), 2026 November 30 UT", fontsize=13)
     big.text(0.5, 0.006, credit, ha="center", va="bottom", fontsize=8, color="0.3")
-    big.subplots_adjust(left=0.01, right=0.99, bottom=0.035, top=0.925, wspace=0.03, hspace=0.07)   # fixed layout (tight_layout moves with the labels)
+    top = 1 - 0.85 / big.get_figheight(); bottom = 0.45 / big.get_figheight()
+    big.subplots_adjust(left=0.01, right=0.99, bottom=bottom, top=top, wspace=0.03, hspace=0.07)   # fixed layout (tight_layout moves with the labels)
     big.savefig(os.path.join(outdir, "earth_moon_views.png"), dpi=150, facecolor="white")
     plt.close(big)
     with open(os.path.join(outdir, "earth_moon_geometry.csv"), "w", newline="") as fh:
