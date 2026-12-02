@@ -23,8 +23,10 @@ renders from astropy's built-in solar-system ephemeris:
    GLOBE-based 1 km mask of the global-land-mask package (Greenland and land
    poleward of 60 deg S drawn as ice), the day side shaded with the cosine of
    the solar zenith angle and the night side at NIGHT (12%) of full
-   brightness. The sub-lunar point (+), the sub-solar point (yellow star,
-   when visible) and LBT (red dot) are marked, with a 30-deg graticule.
+   brightness. The sub-lunar point (+), the sub-solar point (yellow star;
+   when it is on the far side, as all night on 2026 Nov 30, the star sits
+   just beyond the limb in its direction) and LBT (red dot) are marked, with
+   a 30-deg graticule.
    The same view is also drawn from the land mask alone, in brighter colors
    (LANDMAP_COLORS), so the continents are easy to identify.
 2. The Moon's face seen from LBT, with north up and east to the left (sky
@@ -243,7 +245,9 @@ def earth_view(t, goes=None, colors=FILL_COLORS):
     info : dict
         Sub-lunar and sub-solar latitude/longitude, the illuminated fraction
         of the Earth seen from the Moon, the image positions of the sub-solar
-        point and LBT (or None when on the far side), the lat/lon arrays for
+        point and LBT (or None when on the far side), the unit image-plane
+        direction of the sub-solar point (``sun_dir``; where the star goes on
+        the limb when the point is on the far side), the lat/lon arrays for
         the graticule, and the fraction of the disk drawn from GOES (``goes``,
         coverage-weighted).
     """
@@ -304,9 +308,11 @@ def earth_view(t, goes=None, colors=FILL_COLORS):
 
     slat, slon = latlon(s); mlat, mlon = latlon(v)
     phase = np.degrees(np.arccos(np.clip(s @ v, -1, 1)))      # Sun-Earth-Moon angle
+    sun_dir = np.array([s @ e1, s @ e2])
+    sun_dir = tuple(float(c) for c in sun_dir / np.hypot(*sun_dir))   # image-plane direction of the sub-solar point
     info = dict(sublunar=(mlat, mlon), subsolar=(slat, slon), frac=(1 + np.cos(np.radians(phase))) / 2,
-                sun_xy=project(slat, slon), lbt_xy=project(LBT_LAT, LBT_LON), lat=np.where(disk, lat, np.nan),
-                lon=np.where(disk, lon, np.nan), goes=frac_goes)
+                sun_xy=project(slat, slon), sun_dir=sun_dir, lbt_xy=project(LBT_LAT, LBT_LON),
+                lat=np.where(disk, lat, np.nan), lon=np.where(disk, lon, np.nan), goes=frac_goes)
     return img, info
 
 
@@ -584,6 +590,10 @@ def main(outdir, moon_map=None, goes_dir=None):
                     ax.plot(0, 0, "+", color="w", ms=10, mew=1.2)
                     if ie["sun_xy"]:
                         ax.plot(*ie["sun_xy"], "*", color="gold", ms=14, mec="k", mew=0.5)
+                        star_txt = "Star: Sub-Solar Point"
+                    else:                                              # on the far side: star just beyond the limb, in its direction
+                        ax.plot(1.08 * ie["sun_dir"][0], 1.08 * ie["sun_dir"][1], "*", color="gold", ms=14, mec="k", mew=0.5)
+                        star_txt = "Star: Sub-Solar Point (Beyond Limb)"
                     if ie["lbt_xy"]:
                         ax.plot(*ie["lbt_xy"], "o", color="red", ms=6, mec="w", mew=0.8)
                     ttl = "Earth Seen From the Moon" if target == "earth" else "Earth From the Moon (Land Map)"
@@ -592,7 +602,7 @@ def main(outdir, moon_map=None, goes_dir=None):
                            "True Color by Day; IR Clouds and City Lights by Night") if target == "earth" else \
                         "Land Mask Only, No Clouds; Night Side at 12%"
                     ax.text(0.02, 0.02, f"Sub-Lunar Point (+) {ie['sublunar'][0]:+.1f}°, {ie['sublunar'][1]:+.1f}°\n"
-                            f"Illuminated Fraction {ie['frac']:.2f}\nRed: LBT; Star: Sub-Solar Point\n{src}",
+                            f"Illuminated Fraction {ie['frac']:.2f}\nRed: LBT; {star_txt}\n{src}",
                             transform=ax.transAxes, fontsize=fs, color="w", va="bottom")
                 else:
                     ax.imshow(imm, extent=[-1, 1, -1, 1], origin="upper")
