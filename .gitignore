@@ -1,0 +1,21 @@
+# data and products (never committed)
+work/
+reduced_local/
+reduced/
+logs/
+plots_local/
+share_*/
+_to_delete/
+*.fits
+*.fits.gz
+*.fit
+*.npz
+*.npy
+*.csv.gz
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
