@@ -12,7 +12,8 @@ blaze, echelle wavelength calibration, telluric mapping, differential products
 against solar flux atlases, the earthshine fraction and the residual scattered-light
 correction. **Status: preliminary (reduction v0.5: amplifier-wise scattered-light
 background since v0.4; fibers F1, F3 and F4 registered to F2 with the bright-limb spectra
-since v0.5).** No data are included.
+since v0.5; earthshine spectrum by the method of Turnbull et al. 2006 since 2026 December
+2).** No data are included.
 
 ## Layout
 
@@ -61,7 +62,12 @@ content checksums with which two runs can be compared.
 | `share_o2_velocity_figs.py` | Cleaned O2 A band figure and velocity-shift figures with their data tables |
 | `share_full_spectrum.py` | Full-spectrum two-panel figures for all orders of both arms, the four-panel blue/red figure and a CSV of exactly its plotted values |
 | `earth_moon_views.py` | Rendered views of the Earth seen from the Moon and of the Moon seen from LBT at the start, middle and end of the sequence (needs `global-land-mask`) |
+| `turnbull_earthshine.py` | Earthshine spectrum by the method of Turnbull et al. (2006): f per fiber image from the solar-line earthshine fraction, E = (DL - SKY) - (f - 1)(SKY - FAR) and E/BL for the target fibers |
+| `turnbull_velocities.py` | Solar-line velocity of the Turnbull earthshine spectrum against the bright limb |
+| `diag_turnbull_sim.py`, `diag_band_median_bias.py` | Simulations of the Turnbull velocity test; noise bias of median band levels |
 | `paper_figures.py`, `paper_tables.py` | Figures and tables of the draft manuscript |
+| `plot_turnbull_es.py`, `paper_turnbull_figs.py`, `paper_tables_turnbull.py`, `paper_numbers_turnbull.py` | Figures, velocity table and quoted numbers of the Turnbull earthshine spectrum |
+| `snr_summary.py` | S/N summary of the products |
 | `diag_cr_blue.py` | Cosmic-ray replacement test on the bright frames |
 | `diag_background.py`, `run_extract_bgamp.sh` | Comparison of two scattered-light background models |
 | `compare_versions.py`, `compare_figure_data.py` | Comparison of two reductions and of two versions of the full-spectrum figure data |

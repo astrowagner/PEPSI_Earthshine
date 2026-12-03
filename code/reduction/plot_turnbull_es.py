@@ -7,10 +7,11 @@ red arm right. Top row: ES/BL in 1 A median bins, not phase-corrected, for
 f = 1 ((DL - SKY)/BL, the ratio of the preliminary releases before their
 continuum normalization), the adopted f (this reduction) and f = 1.10 (the
 value of Turnbull et al. 2006), with the error of the mean (rms over the five
-DL frames / sqrt(5)) as a band on the adopted spectrum. Bottom row: the
-earthshine fraction of DL - SKY per 1 A bin, ES(adopted) / ES(f = 1), with the
-all-frame f_E of the solar-line velocities (velocity_global.py) and its
-1-sigma range. Rows are removed as in the release figure
+DL frames / sqrt(5)) as a band on the adopted spectrum (fibers F2 and F3
+summed, f per fiber image). Bottom row: the earthshine fraction of DL - SKY
+per 1 A bin, ES(adopted) / ES(f = 1), with the count-weighted earthshine
+fraction of the summed fibers implied by the per-fiber f_E of the solar-line
+velocities (turnbull_f.csv) and its 1-sigma range. Rows are removed as in the release figure
 (share_full_spectrum.py), from the f = 1 ratio and for every curve alike: BL
 below BL_MIN of its running continuum, smoothed and normalized ratio with
 1-sigma above SIG_MAX, positive outliers above 5 robust sigma, and EDGE rows
@@ -174,7 +175,7 @@ def binned_arm(z):
 
 
 def velocity_fe(path):
-    """Return the all-frame f_E of the solar-line velocities per arm, from turnbull_f.csv.
+    """Return the count-weighted earthshine fraction of the summed fibers per arm, from turnbull_f.csv.
 
     Parameters
     ----------
@@ -188,7 +189,7 @@ def velocity_fe(path):
     """
     out = {}
     for r in csv.DictReader(open(path)):
-        if r["what"].startswith("from the all-frame f_E"):
+        if r["what"].startswith("count-weighted earthshine fraction"):
             out[r["arm"]] = (float(r["f_E"]), float(r["f_E_err"]))
     return out
 
@@ -215,7 +216,8 @@ def make_figure(outdir):
     fvals = {}
     for col, (arm, A) in enumerate((("b", "Blue"), ("r", "Red"))):
         z = np.load(os.path.join(outdir, f"turnbull_es_{arm}.npz"))
-        fval = fvals[A] = float(z["f"][0])
+        fv, gs = np.asarray(z["f_fiber"], float), [int(g) for g in z["groups"]]
+        fval = fvals[A] = "/".join(f"{fv[g]:.3f}" for g in gs)
         bins = binned_arm(z)
         ax0, ax1 = axes[0, col], axes[1, col]
         for j, d in enumerate(bins):
@@ -231,7 +233,7 @@ def make_figure(outdir):
                 table.append(dict(arm=A, order_m=d["m"], wavelength_vac_A=f"{d['w'][k]:.3f}", n_rows=d["nrows"][k],
                                   es_bl_f100=f"{d['f100'][k]:.4e}", es_bl_adopted=f"{d['adopted'][k]:.4e}", es_bl_adopted_err=f"{d['err'][k]:.2e}",
                                   es_bl_f110=f"{d['f110'][k]:.4e}", earthshine_fraction=f"{d['adopted'][k] / d['f100'][k]:.4f}",
-                                  phase_P=f"{d['phase'][k]:.4f}", f_adopted=f"{fval:.4f}"))
+                                  phase_P=f"{d['phase'][k]:.4f}", f_adopted_F2_F3=fval))
         allw = np.concatenate([d["w"] for d in bins])
         a100, aad = np.concatenate([d["f100"] for d in bins]), np.concatenate([d["adopted"] for d in bins])
         frac = aad / a100
@@ -262,7 +264,7 @@ def make_figure(outdir):
     handles, labels = axes[0, 0].get_legend_handles_labels()
     h1, l1 = axes[1, 0].get_legend_handles_labels()
     handles, labels = handles + h1, labels + l1
-    labels = [lab.replace("Adopted f,", f"Adopted f = {fvals['Blue']:.3f} (Blue), {fvals['Red']:.3f} (Red),") for lab in labels]
+    labels = [lab.replace("Adopted f,", f"Adopted f (F2/F3) = {fvals['Blue']} (Blue), {fvals['Red']} (Red),") for lab in labels]
     fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.985), ncol=2, handlelength=1.6, columnspacing=1.5, markerscale=4)
     return fig, table
 
