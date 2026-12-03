@@ -77,7 +77,9 @@ None
     OUTDIR/earth_from_moon_map_{start,middle,end}.png (land map; without GOES
     images it is written as earth_from_moon_*.png instead),
     OUTDIR/moon_from_lbt_{start,middle,end}.png, OUTDIR/earth_moon_views.png
-    (all in one figure: GOES Earth, land-map Earth and Moon rows) and OUTDIR/earth_moon_geometry.csv (sub-lunar and
+    (all in one figure: GOES Earth, land-map Earth and Moon rows),
+    OUTDIR/earth_moon_views.pdf (the same figure with vector text and lines,
+    the images resampled at PDF_DPI) and OUTDIR/earth_moon_geometry.csv (sub-lunar and
     sub-solar points, illuminated fractions, bright-limb position angle and
     the Moon's angular diameter at each time, and the selenographic
     coordinates of the sub-observer point and of the planned BL and DL
@@ -105,6 +107,7 @@ LBT_H = 3221.0        # m
 R_MOON_KM = 1737.4
 TIMES = {"start": "2026-11-30T10:18:17", "end": "2026-11-30T12:28:00"}
 NPIX = 900
+PDF_DPI = 300             # resampling of the images in earth_moon_views.pdf (a panel's disk spans ~3.3 in, ~NPIX px)
 EARTHSHINE = 0.16                       # earthshine term, fraction of the sunlit peak (display only; real earthshine is far fainter)
 EARTHSHINE_TINT = (0.85, 0.90, 1.00)    # RGB weights of the earthshine term (bluish, as earthshine is bluer than moonlight)
 NIGHT = 0.12
@@ -644,6 +647,7 @@ def main(outdir, moon_map=None, goes_dir=None):
     top = 1 - 0.85 / big.get_figheight(); bottom = 0.45 / big.get_figheight()
     big.subplots_adjust(left=0.01, right=0.99, bottom=bottom, top=top, wspace=0.03, hspace=0.07)   # fixed layout (tight_layout moves with the labels)
     big.savefig(os.path.join(outdir, "earth_moon_views.png"), dpi=150, facecolor="white")
+    big.savefig(os.path.join(outdir, "earth_moon_views.pdf"), dpi=PDF_DPI, facecolor="white")
     plt.close(big)
     with open(os.path.join(outdir, "earth_moon_geometry.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
