@@ -34,7 +34,9 @@ Steps: (1) parse both atlases once into work/atlas_<name>.npz for 4700-5460 A
 and 7350-9120 A; (2) fit the first BL visit of each arm on a grid of R to find
 the effective resolving power per order; (3) fit every BL visit, DL and SKY
 frame, the DL - SKY spectrum of every DL frame and the DL - SKY co-add with
-both atlases at the median R of each arm; (4) compare with the program
+both atlases at the median IAG best-fit R of each arm (over the orders and
+fibers whose chi^2 has an interior minimum on the grid; the Kurucz median if
+there is none, R_NOMINAL if neither has one); (4) compare with the program
 velocity model (v_bl_ms for BL and SKY, v_dl_ms for DL - SKY;
 reduced_local/velocity_model.csv), which gives the Doppler shift of the solar
 lines in the LBT frame, positive = redshift.
@@ -78,6 +80,7 @@ C_MS = 299792458.0
 RANGES = [(4700.0, 5460.0), (7350.0, 9120.0)]
 R_ATLAS = {"iag": 1.0e6, "kurucz": 5.0e5}
 R_GRID = np.array([150e3, 175e3, 200e3, 225e3, 250e3, 275e3, 300e3, 350e3])
+R_NOMINAL = 250e3                                  # PEPSI D100 resolving power, used if no order constrains R
 VRANGE = (-4000.0, 2500.0)
 VSTEP = 100.0
 CLIP = 5.0
@@ -377,10 +380,16 @@ def main(iag_path, kur_path, outdir):
     r_use = {}
     for arm in ("r", "b"):
         vals = np.array(rbest.get((arm, "iag"), []), float)
-        r_use[arm] = float(np.nanmedian(vals))
-        print(f"{E.ARMS[arm]} arm: median best-fit R (IAG) = {r_use[arm]:.0f} (16-84%: {np.nanpercentile(vals, 16):.0f}-"
-              f"{np.nanpercentile(vals, 84):.0f}, N = {np.isfinite(vals).sum()}); Kurucz: "
-              f"{np.nanmedian(np.array(rbest.get((arm, 'kurucz'), []), float)):.0f}", flush=True)
+        kvals = np.array(rbest.get((arm, "kurucz"), []), float)
+        if np.isfinite(vals).any():
+            r_use[arm], src = float(np.nanmedian(vals)), "IAG"
+        elif np.isfinite(kvals).any():          # no order with an interior IAG minimum: use the Kurucz value
+            r_use[arm], src = float(np.nanmedian(kvals)), "Kurucz (no IAG order constrained R)"
+        else:
+            r_use[arm], src = R_NOMINAL, "nominal (no order constrained R)"
+        print(f"{E.ARMS[arm]} arm: median best-fit R (IAG) = {np.nanmedian(vals) if np.isfinite(vals).any() else np.nan:.0f} "
+              f"(N = {np.isfinite(vals).sum()}); Kurucz: {np.nanmedian(kvals) if np.isfinite(kvals).any() else np.nan:.0f} "
+              f"(N = {np.isfinite(kvals).sum()}); R used for the velocities: {r_use[arm]:.0f} ({src})", flush=True)
 
     # (3) velocities of every spectrum with both atlases
     tasks = [(j, i, g, an, r_use[jobs[j][0]], False) for j in range(len(jobs)) for i in range(15) for g in range(4)

@@ -17,6 +17,7 @@
 #   6. wavecal_check     wavecal_check.py: group lags, order overlaps, ThAr residual plots
 #   7. telluric_map      qa_telluric_map.py: BL visit-1/visit-4 telluric map (CD6 windows are set in es_common.py)
 #   8. velocity_model    velocity_model_table.py: program velocity model at the header mid-times
+#                        (work/velocity_model.csv, copied to reduced_local/)
 #   9. products          make_products.py: 1D spectra, DL - SKY, co-adds, SKY - FAR, broad-band ratio
 #  10. velocities        measure_velocities.py: solar-line template fits against BL -> velocity tables
 #  10b. velocity_global  velocity_global.py: chi^2 stacks over frames/orders/fibers, f_E(t)
@@ -109,6 +110,7 @@ if run telluric_map; then
 fi
 if run velocity_model; then
   python3 "${C:?}/velocity_model_table.py" reduced_local/frame_log.csv "${ES_SCRIPTS:?}" work/velocity_model.csv > logs/velocity_model.log 2>&1
+  cp -p work/velocity_model.csv reduced_local/velocity_model.csv   # also read from the products by solar_atlas_fit.py, paper_figures.py
 fi
 if run products; then
   python3 "${C:?}/make_products.py" reduced_local > logs/make_products.log 2>&1
