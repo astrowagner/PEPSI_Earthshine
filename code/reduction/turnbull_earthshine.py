@@ -58,11 +58,11 @@ Departures from Turnbull et al., forced by the data:
    same form is fitted here to B_i(SKY - FAR) / B_i(BL) per order i, both
    arms together, as their test that the term is scattered moonlight
    (Rayleigh + aerosol + constant), but the measured SKY - FAR is what is
-   subtracted: at R = 250,000 the scattered moonlight differs from BL at the
-   scale of single lines (rotational Raman filling-in of the solar lines,
-   telluric lines at another airmass and time, the frame-to-frame response),
-   and SKY - FAR is much brighter than the earthshine, so a smooth
-   model leaves residuals of the size of the earthshine. ES with the smooth model,
+   subtracted: SKY - FAR is much brighter than the earthshine and carries
+   the full solar line pattern, so a smooth function of wavelength leaves
+   line residuals larger than the earthshine, and even a model of SKY built
+   on BL differs from SKY line by line at R = 250,000 (telluric and solar
+   line depths; diag_sky_telluric.py). ES with the smooth model,
    (DL - FAR)/BL - f S(lambda), is computed for comparison only.
 3. Phase correction P. Turnbull et al. use constant x (1 + 0.42 lambda/um)
    for BM at a phase angle of ~120 deg and DM at ~0 deg, valid for 0.7-2.4
@@ -80,11 +80,20 @@ Departures from Turnbull et al., forced by the data:
    lines or other positive outliers (airglow_rows) are removed from every
    variant and from the band sums B.
 
-Frames are combined as in Turnbull et al.: straight mean of the five
-per-frame spectra, error of the mean = rms over the frames / sqrt(5); the
-propagated photon + read noise is given for comparison. Fibers F2 and F3
-are summed on the wavelengths of fiber group 0 (numerator and BL
-separately, NaN where either lacks data).
+Frames are combined as in Turnbull et al., as the straight mean of the five
+per-frame spectra. Fibers F2 and F3 are summed on the wavelengths of fiber
+group 0 (numerator and BL separately, NaN where either lacks data). The
+adopted error of the mean (err_true, true_errors) counts each SKY visit and
+the FAR frame once: they serve all five DL frames through the time
+interpolation, so their noise does not average down (SKY is about two
+thirds of the variance). It propagates the photon and read noise of every
+frame and the linear interpolation of the fiber images exactly, per row and
+for blocks of rows, so that S/N per resolution element and per 1 A includes
+the correlation that the interpolation gives neighboring rows. Two older
+errors are kept for comparison: err_rms (rms over the frames / sqrt(5),
+which cannot see the shared noise and contains the change of the ES level
+between frames) and err_prop (each frame's interpolated SKY and the FAR
+counted as independent, low by about 1.3; diag_error_budget.py).
 
 Usage
 -----
@@ -107,7 +116,9 @@ None
     per DL frame, with the constancy test), OUTDIR/turnbull_scatter_fit.csv
     (smooth fits of the scattered light), OUTDIR/turnbull_level.csv (per arm
     and order: E/BL levels as BL-weighted means over rows 2000-6000 outside
-    the telluric windows, implied f_E, phase factor, errors and S/N),
+    the telluric windows, implied f_E, phase factor, errors and S/N; the
+    adopted S/N is sn_res_true per resolution element and sn_aa_true per
+    1 A),
     OUTDIR/turnbull_es_<arm>.npz (the spectra; keys in main()) and
     OUTDIR/turnbull_summary.txt, and prints the summary.
 """
@@ -338,6 +349,173 @@ def es_groups(arm):
     return [E.FIBER_INDEX[arm][int(f[1]) - 1] for f in FIBERS_ES]
 
 
+def sky_weights(frames, sky_mjd):
+    """Return each DL frame's SKY time-interpolation weights (es_common.interp_time).
+
+    Parameters
+    ----------
+    frames : list of dict
+        load_frames() output (``mjd`` per DL frame).
+    sky_mjd : list of float
+        Mid-times of the SKY visits (MJD), increasing.
+
+    Returns
+    -------
+    list of dict
+        Per DL frame, SKY visit index -> weight; the weights of a frame sum to 1.
+    """
+    z = [np.zeros(1)] * len(sky_mjd)
+    out = []
+    for fr in frames:
+        _, _, (a, b, w), _ = E.interp_time(fr["mjd"], sky_mjd, z, z)
+        d = {a: 1.0 - w}
+        d[b] = d.get(b, 0.0) + w
+        out.append(d)
+    return out
+
+
+def interp_geometry(wave, i, g):
+    """Return how onto() interpolates fiber group g of order i onto the wavelengths of group 0.
+
+    Parameters
+    ----------
+    wave : ndarray, shape (o, 4, n)
+        Wavelengths (A) of o orders and n rows.
+    i, g : int
+        Order index and fiber group.
+
+    Returns
+    -------
+    order : ndarray of int, shape (n,)
+        Sorting index of group g's rows by wavelength (onto() interpolates
+        a[i, g][order]).
+    idx : ndarray of int, shape (n,)
+        For each row of group 0, its lower neighbor among the sorted rows of
+        group g.
+    p : ndarray, shape (n,)
+        Weight of the upper neighbor (1 - p for the lower one); NaN where the
+        row of group 0 lies outside group g's wavelengths, where onto() gives
+        NaN.
+    """
+    w0 = wave[i, 0]
+    order = np.argsort(wave[i, g])
+    ws = wave[i, g][order]
+    idx = np.clip(np.searchsorted(ws, w0, side="right") - 1, 0, ws.size - 2)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        p = np.clip((w0 - ws[idx]) / (ws[idx + 1] - ws[idx]), 0.0, 1.0)
+    return order, idx, np.where((w0 < ws[0]) | (w0 > ws[-1]), np.nan, p)
+
+
+def true_errors(frames, sky_v, far_var, ag, fvec, wave, gs, wk, es_frames, block_sizes):
+    """Return the variance of the mean ES of the summed fiber groups with each frame counted once, per row and per block of rows.
+
+    The mean over the K DL frames of ES_k = onto(E_k) / B_k, with B_k the
+    summed BL of DL frame k (onto), is a linear combination of the input
+    frames: DL frame k enters with 1/(K B_k), SKY visit j with
+    c_S sum_k w_kj / (K B_k) and FAR with c_F sum_k 1 / (K B_k), where w_kj
+    are the SKY interpolation weights (sky_weights) and
+    (c_S, c_F) = (-f, f - 1) for the variants with f, (0, -1) for the smooth
+    variant. Each fiber group enters through the linear interpolation of
+    onto(), whose weights are propagated exactly: per row as sum w^2 var, and
+    for a block of rows through the summed weight of each input row in the
+    block, which includes the correlation that interpolation gives
+    neighboring rows. Within a block, B_k is taken as its block mean. The BL
+    term (BL noise in the ratio) is added as in the pipeline, with frames
+    and rows independent; it is below 1e-4 of the variance.
+
+    Parameters
+    ----------
+    frames : list of dict
+        load_frames() output, K DL frames.
+    sky_v : list of dict
+        SKY visits (es_common.visits), J of them, in time order.
+    far_var : ndarray, shape (o, 4, n)
+        FAR variance, (ADU/s)^2.
+    ag : ndarray of bool, shape (o, 4, n)
+        Airglow rows (NaN in E).
+    fvec : ndarray, shape (4,), or None
+        f per fiber group; None for the smooth variant.
+    wave : ndarray, shape (o, 4, n)
+        Wavelengths, A.
+    gs : list of int
+        Fiber groups summed.
+    wk : list of dict
+        sky_weights() output.
+    es_frames : ndarray, shape (K, o, n)
+        ES of each DL frame (for the BL term).
+    block_sizes : dict
+        Name -> sequence of block sizes in rows, one per order (0 skips the
+        order).
+
+    Returns
+    -------
+    var_row : ndarray, shape (o, n)
+        Variance of the mean ES per row (exact).
+    var_bin : ndarray, shape (o, n)
+        The same with the interpolation weights applied linearly to the
+        variances (sum w var), as onto() of a variance does: the per-row
+        variance to use when many rows (20 or more) are averaged as if
+        independent, because the interpolation lowers the per-row variance
+        and correlates neighboring rows by amounts that cancel in such sums
+        (checked by Monte Carlo, diag_error_budget.py).
+    var_block : dict
+        Name -> list (one entry per order) of the variances of the mean ES of
+        consecutive blocks of rows starting at row 0 (an incomplete last
+        block is dropped); an empty array where the block size is 0.
+    """
+    K, J, nord, n = len(frames), len(sky_v), wave.shape[0], wave.shape[-1]
+    W = np.array([[wk[k].get(j, 0.0) for j in range(J)] for k in range(K)])     # shape (K, J)
+    var_row = np.full((nord, n), np.nan)
+    var_bin = np.full((nord, n), np.nan)
+    var_block = {name: [] for name in block_sizes}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for i in range(nord):
+            B = np.array([onto(fr["bl"], wave, i, gs) for fr in frames])          # shape (K, n)
+            BV = np.array([onto(fr["bl_var"], wave, i, gs) for fr in frames])
+            v_bl = np.sum(es_frames[:, i] ** 2 * BV / B ** 2, axis=0) / K ** 2
+            inv = 1.0 / (K * B)
+            vr = v_bl.copy()
+            vl = v_bl.copy()
+            acc = {name: 0.0 for name in block_sizes}
+            for g in gs:
+                c_s, c_f = (-fvec[g], fvec[g] - 1.0) if fvec is not None else (0.0, -1.0)
+                o, idx, p = interp_geometry(wave, i, g)
+                bad = ag[i, g][o]
+                dv = np.where(bad, np.nan, np.array([fr["dl_var"][i, g][o] for fr in frames], float))   # shape (K, n), sorted rows of g
+                sv = np.where(bad, np.nan, np.array([s["var"][i, g][o] for s in sky_v], float))         # shape (J, n)
+                fv = np.where(bad, np.nan, np.asarray(far_var[i, g][o], float))
+                ws_, wf_ = c_s * (W.T @ inv), c_f * inv.sum(axis=0)                 # SKY and FAR weights per output row
+                for nbr, w in ((idx, 1.0 - p), (idx + 1, p)):
+                    term = np.sum(dv[:, nbr] * inv ** 2, axis=0) + np.sum(sv[:, nbr] * ws_ ** 2, axis=0) + fv[nbr] * wf_ ** 2
+                    vr = vr + w ** 2 * term
+                    vl = vl + w * term
+                for name, sizes in block_sizes.items():
+                    b = int(sizes[i])
+                    if b <= 0:
+                        continue
+                    nb = n // b
+                    rr = np.arange(nb * b)
+                    invb = 1.0 / (K * B[:, :nb * b].reshape(K, nb, b).mean(axis=2))  # shape (K, nb)
+                    wsb, wfb = c_s * (W.T @ invb), c_f * invb.sum(axis=0)
+                    key = np.concatenate([rr // b, rr // b]).astype(np.int64) * n + np.concatenate([idx[rr], idx[rr] + 1])
+                    uk, ik = np.unique(key, return_inverse=True)
+                    a = np.bincount(ik, weights=np.concatenate([1.0 - p[rr], p[rr]]))   # summed weight of each input row in a block
+                    kb, ki = uk // n, uk % n
+                    term = (np.sum(dv[:, ki] * invb[:, kb] ** 2, axis=0) + np.sum(sv[:, ki] * wsb[:, kb] ** 2, axis=0)
+                            + fv[ki] * wfb[kb] ** 2)
+                    acc[name] = acc[name] + np.bincount(kb, weights=a ** 2 * term, minlength=nb) / b ** 2
+            var_row[i] = vr
+            var_bin[i] = vl
+            for name, sizes in block_sizes.items():
+                b = int(sizes[i])
+                if b <= 0:
+                    var_block[name].append(np.array([]))
+                    continue
+                nb = n // b
+                var_block[name].append(acc[name] + v_bl[:nb * b].reshape(nb, b).sum(axis=1) / b ** 2)
+    return var_row, var_bin, var_block
+
+
 def fiber_fe(arm):
     """Return the earthshine fraction of DL - SKY per fiber image from the stacked template-fit curves.
 
@@ -460,11 +638,17 @@ def main(outdir):
     per fiber group), ``groups`` (the fiber groups summed, FIBERS_ES); for
     each variant V in adopted, f110, f100 and smooth: ``es_V`` (shape
     (15, n); mean over the frames of ES/BL, not phase-corrected),
-    ``err_rms_V`` (rms over the frames / sqrt(5)), ``err_prop_V``
-    (propagated error of the mean) and ``es_frames_V`` (shape (5, 15, n));
-    ``phase`` (shape (15, n); P), ``bl_sum`` (shape (15, n); mean BL over
-    the DL times summed over the fibers, ADU/s) and ``sky_ratio`` (shape
-    (15, n); mean (SKY - FAR)/BL of the summed fibers). n = 8100 rows.
+    ``err_true_V`` (adopted per-row error of the mean, true_errors: the noise
+    of each pixel; rows are correlated with their neighbors by the fiber
+    interpolation), ``err_bin_V`` (the same error for averages over 20 or
+    more rows taken as independent; use it, not err_true_V, to weight or bin
+    the spectrum), ``err_rms_V`` (rms over the frames / sqrt(5)),
+    ``err_prop_V`` (propagated error with the frames independent) and
+    ``es_frames_V`` (shape (5, 15, n)); ``phase`` (shape
+    (15, n); P), ``bl_sum`` (shape (15, n); mean BL over the DL times summed
+    over the fibers, ADU/s), ``sky_ratio`` (shape (15, n); mean
+    (SKY - FAR)/BL of the summed fibers) and ``rows_per_aa`` (shape (15,);
+    rows per 1 A bin). n = 8100 rows.
 
     Parameters
     ----------
@@ -604,13 +788,24 @@ def main(outdir):
                     num = onto(dlfar, wave, i, gs) - S * onto(fbl, wave, i, gs)
                     es["smooth"][k, i] = num / B
                     ev["smooth"][k, i] = onto(fr["dl_var"] + far["var"], wave, i, gs) / B ** 2 + (num / B) ** 2 * BV / B ** 2
+        # adopted error: each SKY visit and FAR counted once, interpolation propagated exactly (per row, 2-row and 1 A blocks)
+        sky_v = E.visits(rows, arm, "SKY")
+        wk = sky_weights(frames, [x["mjd"] for x in sky_v])
+        disp = np.abs(np.gradient(w0, axis=1))
+        rows_aa = np.array([int(round(1.0 / np.nanmedian(disp[i, ROWS_C]))) for i in range(nord)])
+        blocks = {"res": np.full(nord, 2), "aa": rows_aa}
+        vt, vl, vb = {}, {}, {}
+        for v in VARIANTS:
+            vt[v], vl[v], vb[v] = true_errors(frames, sky_v, far["var"], ag, None if v == "smooth" else fsets[v], wave, gs, wk, es[v], blocks)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)      # all-NaN rows at the order ends
             out = dict(wave=w0, m=D["m"], frames=np.array([fr["name"] for fr in frames]), f_fiber=fvec, groups=np.array(gs),
                        phase=(1.0 + beta * lam_row) / (1.0 + beta * LAMBDA_NORM), bl_sum=np.nanmean(blsum, axis=0),
-                       sky_ratio=np.nanmean(skr, axis=0))
+                       sky_ratio=np.nanmean(skr, axis=0), rows_per_aa=rows_aa)
             for v in VARIANTS:
                 out[f"es_{v}"] = np.nanmean(es[v], axis=0)
+                out[f"err_true_{v}"] = np.sqrt(vt[v])
+                out[f"err_bin_{v}"] = np.sqrt(vl[v])
                 out[f"err_rms_{v}"] = np.nanstd(es[v], axis=0, ddof=1) / np.sqrt(es[v].shape[0])
                 out[f"err_prop_{v}"] = np.sqrt(np.nansum(ev[v], axis=0)) / es[v].shape[0]
                 out[f"es_frames_{v}"] = es[v]
@@ -634,6 +829,17 @@ def main(outdir):
             med = {v: float(np.sum(wbl * out[f"es_{v}"][i, sl][ok]) / np.sum(wbl)) for v in VARIANTS}
             rms = float(np.median(out["err_rms_adopted"][i, sl][ok]))
             prop = float(np.median(out["err_prop_adopted"][i, sl][ok]))
+            true = float(np.median(out["err_true_adopted"][i, sl][ok]))
+            # block errors (adopted variant) over blocks whose rows all pass the band selection
+            okf = np.zeros(E.NROW, bool)
+            okf[sl] = ok
+            sig = {}
+            for name, sizes in blocks.items():
+                b = int(sizes[i])
+                nb = E.NROW // b
+                vbk = vb["adopted"][name][i]
+                good = okf[:nb * b].reshape(nb, b).all(axis=1) & np.isfinite(vbk)
+                sig[name] = float(np.sqrt(np.median(vbk[good])))
             sk = float(np.median(out["sky_ratio"][i, sl][ok]))
             fbar = float(np.mean([D["fib"][g]["f"] for g in gs]))
             level.append(dict(arm=E.ARMS[arm], order_m=int(D["m"][i]), lambda_A=f"{np.median(w0[i, sl][ok]):.1f}",
@@ -641,7 +847,10 @@ def main(outdir):
                               es_bl_smooth=f"{med['smooth']:.4e}", implied_f_E=f"{med['adopted'] / med['f100']:.3f}",
                               phase_P=f"{np.median(out['phase'][i, sl][ok]):.4f}", d_es_bl_per_unit_f=f"{-sk:.5f}",
                               rel_change_per_0p01_f=f"{-0.01 * sk / med['adopted']:.3f}", mean_f_used=f"{fbar:.4f}",
-                              err_rms_per_row=f"{rms:.4e}", err_prop_per_row=f"{prop:.4e}", rms_over_prop=f"{rms / prop:.3f}",
+                              err_true_per_row=f"{true:.4e}", err_rms_per_row=f"{rms:.4e}", err_prop_per_row=f"{prop:.4e}",
+                              rms_over_prop=f"{rms / prop:.3f}", true_over_prop_per_row=f"{true / prop:.3f}",
+                              sn_res_true=f"{med['adopted'] / sig['res'] * np.sqrt(RES_ROWS / 2.0):.2f}",
+                              sn_aa_true=f"{med['adopted'] / sig['aa']:.2f}", rows_per_aa=int(rows_aa[i]),
                               sn_res_measured=f"{med['adopted'] / rms * np.sqrt(RES_ROWS):.2f}",
                               sn_res_model=f"{med['adopted'] / prop * np.sqrt(RES_ROWS):.2f}"))
     with open(os.path.join(outdir, "turnbull_level.csv"), "w", newline="") as fh:
@@ -671,9 +880,10 @@ def main(outdir):
         summary.append(f"{E.ARMS[arm]}: E/BL (BL-weighted mean per order, median over orders) f=1 {np.median(e1):.3e}, adopted {np.median(ea):.3e}, "
                        f"f=1.10 {np.median(e11):.3e}; "
                        f"implied f_E {np.median(ea / e1):.3f}; ES/BL change per 0.01 in f {np.median(L(arm, 'rel_change_per_0p01_f')):.2f} "
-                       f"(relative); rms/prop {np.median(L(arm, 'rms_over_prop')):.2f}; S/N per res. element (5 frames, "
-                       f"{'+'.join(FIBERS_ES)}) measured {np.median(L(arm, 'sn_res_measured')):.2f}, "
-                       f"model {np.median(L(arm, 'sn_res_model')):.2f}")
+                       f"(relative); S/N of the mean ({'+'.join(FIBERS_ES)}, 5 frames; SKY and FAR counted once): "
+                       f"{np.median(L(arm, 'sn_res_true')):.2f} per res. element, {np.median(L(arm, 'sn_aa_true')):.1f} per 1 A; "
+                       f"older estimates per res. element: rms over the frames {np.median(L(arm, 'sn_res_measured')):.2f}, "
+                       f"frames independent {np.median(L(arm, 'sn_res_model')):.2f}; rms/prop {np.median(L(arm, 'rms_over_prop')):.2f}")
     a_, b_ = np.median([s["a"] for s in sfit]), np.median([s["b"] for s in sfit])
     summary.append(f"Scattered light (SKY - FAR)/BL, both arms ({'+'.join(FIBERS_ES)}): a = {a_:.2f}, b = {b_:.2f} (median of 5 DL times; "
                    f"Turnbull 2.99, 0.38); rms about the fit {np.median([s['rms_frac'] for s in sfit]):.3f} (free) vs "

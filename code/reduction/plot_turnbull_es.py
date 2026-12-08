@@ -6,20 +6,24 @@ Reads OUTDIR/turnbull_es_<arm>.npz and OUTDIR/turnbull_f.csv
 red arm right. Top row: ES/BL in 1 A median bins, not phase-corrected, for
 f = 1 ((DL - SKY)/BL, the ratio of the preliminary releases before their
 continuum normalization), the adopted f (this reduction) and f = 1.10 (the
-value of Turnbull et al. 2006), with the error of the mean (rms over the five
-DL frames / sqrt(5)) as a band on the adopted spectrum (fibers F2 and F3
-summed, f per fiber image). Bottom row: the earthshine fraction of DL - SKY
+value of Turnbull et al. 2006), with the error of the mean (err_bin_adopted of
+turnbull_earthshine.py: photon and read noise with every DL, SKY, FAR and BL
+frame counted once, propagated with linearly interpolated variances, the form
+valid for averages of many rows treated as independent) as a band on the
+adopted spectrum (fibers F2 and F3 summed, f per fiber image). Bottom row: the earthshine fraction of DL - SKY
 per 1 A bin, ES(adopted) / ES(f = 1), with the count-weighted earthshine
 fraction of the summed fibers implied by the per-fiber f_E of the solar-line
 velocities (turnbull_f.csv) and its 1-sigma range. Rows are removed as in the release figure
 (share_full_spectrum.py), from the f = 1 ratio and for every curve alike: BL
 below BL_MIN of its running continuum, smoothed and normalized ratio with
 1-sigma above SIG_MAX, positive outliers above 5 robust sigma, and EDGE rows
-at each order end. Each order is drawn between the wavelengths where the BL
+at each order end. The 1-sigma of that criterion is the frame-independent
+propagated error of the f = 1 ratio (err_prop_f100), as in the release figure:
+it selects rows and sets no error bar. Each order is drawn between the wavelengths where the BL
 envelopes of adjacent orders cross (as order_cuts in share_full_spectrum.py).
 Bin medians use the unsmoothed rows; a bin needs at least MIN_ROWS valid rows,
 and its error is 1.2533 sqrt(<sigma^2>) / sqrt(k), with sigma the per-row
-error of the mean and k the number of rows in the bin.
+error err_bin_adopted and k the number of rows in the bin.
 
 Usage
 -----
@@ -168,7 +172,7 @@ def binned_arm(z):
             res["w"].append(np.median(w[s])); res["nrows"].append(k)
             for v in vals:
                 res[v].append(np.median(vals[v][s]))
-            res["err"].append(1.2533 * np.sqrt(np.mean(z["err_rms_adopted"][i][s] ** 2)) / np.sqrt(k))
+            res["err"].append(1.2533 * np.sqrt(np.mean(z["err_bin_adopted"][i][s] ** 2)) / np.sqrt(k))
             res["phase"].append(np.median(z["phase"][i][s]))
         out.append(dict(m=int(z["m"][i]), **{k: np.array(v) for k, v in res.items()}))
     return out
@@ -225,7 +229,7 @@ def make_figure(outdir):
             ax0.plot(d["w"], d["f100"] * SCALE, color=C_F100, lw=0.7, label="f = 1: (DL $-$ SKY) / BL, as in the Releases" if first else None)
             ax0.plot(d["w"], d["f110"] * SCALE, color=C_F110, lw=0.7, label="f = 1.10 (Turnbull et al. 2006)" if first else None)
             ax0.fill_between(d["w"], (d["adopted"] - d["err"]) * SCALE, (d["adopted"] + d["err"]) * SCALE, color=C_ADOPT, alpha=0.22, lw=0,
-                             label="Error of the Mean (5 DL Frames)" if first else None)
+                             label="Error of the Mean (Photon and Read Noise)" if first else None)
             ax0.plot(d["w"], d["adopted"] * SCALE, color=C_ADOPT, lw=0.9, label="Adopted f, from the Solar-Line Velocities" if first else None)
             ax1.plot(d["w"], d["adopted"] / d["f100"], ".", ms=1.6, color=C_ADOPT, mec="none",
                      label="Earthshine Fraction per 1 $\\AA$ Bin (Adopted / f = 1)" if first else None)
@@ -296,7 +300,8 @@ def main(outdir):
     # 1. ES/BL per DL frame from the Turnbull et al. (2006) relation, ES = [(DL - SKY) - (f - 1)(SKY - FAR)] / BL,
     #    with SKY and BL interpolated to each DL time, fibers F1-F4 summed (turnbull_earthshine.py).
     # 2. f from the solar-line earthshine fraction f_E (adopted), and f = 1 and f = 1.10 for comparison; no phase correction.
-    # 3. Mean of the five DL frames; error band = rms over the frames / sqrt(5), propagated to the 1 A bin medians.
+    # 3. Mean of the five DL frames; error band = photon and read-noise error of the mean with every DL, SKY, FAR and BL frame
+    #    counted once (linearly interpolated variances), propagated to the 1 A bin medians.
     # 4. Rows removed as in the release figure (BL low, noisy, positive outliers, 150 rows at order ends); medians in 1 A bins.
     # 5. Lower row: ratio of the adopted to the f = 1 bin medians, with the count-weighted f_E of the velocities and its 1-sigma range.
     fig.savefig(os.path.join(outdir, "fig_turnbull_es.png"))

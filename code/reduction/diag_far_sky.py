@@ -36,7 +36,7 @@ over the frames. Per arm, this script measures:
    true error; and the S/N per resolution element (BL-weighted mean level per
    order over the median error, times sqrt(RES_ROWS), median over orders)
    with both errors. The smoothed FAR's own noise is left out of the
-   per-pixel error: it is about 1/20 of FAR's per-pixel noise and correlated
+   per-pixel error: it is about 1/25 of FAR's per-pixel noise and correlated
    over hundreds of rows.
 
 Usage

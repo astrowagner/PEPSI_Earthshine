@@ -24,10 +24,14 @@ checked against one table:
    E = (DL - SKY) - (f_g - 1)(SKY - FAR) over F2 + F3 (FAR airglow rows
    removed), giving the count-weighted E / (DL - SKY), E / BL and the counts
    of E, DL - SKY, SKY - FAR and BL relative to the first DL frame.
-3. S/N of ES per resolution element (median over orders, turnbull_level.csv)
-   and per 1 A bin (x sqrt of the resolution elements per A at the order
-   centers, from the wavelengths of turnbull_es_<arm>.npz; 2.15 rows per
-   resolution element).
+3. S/N of the mean ES per resolution element and per 1 A (median over
+   orders of sn_res_true and sn_aa_true of turnbull_level.csv: photon and
+   read noise with every DL, SKY, FAR and BL frame counted once, propagated
+   exactly to blocks of 2 rows scaled to 2.15 rows, and to blocks of the
+   rows in 1 A at the order centers); for comparison, the S/N from the
+   frame-to-frame rms and from the frame-independent propagated error, and
+   the former per 1 A (x sqrt of the resolution elements per A at the order
+   centers, from the wavelengths of turnbull_es_<arm>.npz).
 4. Brightness of SKY - FAR relative to E in the target fibers, 1 / (R f_E),
    with R = B(DL - SKY) / B(SKY - FAR) of turnbull_f.csv.
 5. Velocity test: the stacked velocity of E for F2 + F3 and its ratio to the
@@ -270,9 +274,14 @@ def main(tdir, out_csv):
         add(A, "(DL - SKY)/BL, i.e. f = 1 (no P), median over orders", f"{es_1:.3e}", "turnbull_level.csv")
         add(A, "frame-averaged earthshine fraction (median over orders of E/BL adopted / f = 1)", f"{imp:.3f}", "turnbull_level.csv")
         add(A, "depth factor of the Earth's features, 1 / frame-averaged fraction", f"{1.0 / imp:.2f}", "turnbull_level.csv")
+        snt = np.median([float(r["sn_res_true"]) for r in L]); sna = np.median([float(r["sn_aa_true"]) for r in L])
         snm = np.median([float(r["sn_res_measured"]) for r in L]); snp = np.median([float(r["sn_res_model"]) for r in L])
-        add(A, "S/N of ES per resolution element, measured (rms over frames) / photon model, median over orders", f"{snm:.2f} / {snp:.2f}",
-            "turnbull_level.csv")
+        add(A, "S/N of the mean ES per resolution element, every frame counted once (adopted), median over orders", f"{snt:.2f}",
+            "turnbull_level.csv sn_res_true")
+        add(A, "S/N of the mean ES per 1 A, every frame counted once (adopted), median over orders", f"{sna:.1f}",
+            "turnbull_level.csv sn_aa_true")
+        add(A, "for comparison: S/N per resolution element from the frame-to-frame rms / frame-independent propagated error, median over orders",
+            f"{snm:.2f} / {snp:.2f}", "turnbull_level.csv sn_res_measured / sn_res_model")
         # 2b. per-frame levels (npz)
         z = np.load(os.path.join(tdir, f"turnbull_es_{arm}.npz"))
         wave = z["wave"]
@@ -302,7 +311,8 @@ def main(tdir, out_csv):
         # 3. S/N per 1 A
         rpa = np.nanmedian([2.0 / abs(wave[o, 4051] - wave[o, 4049]) for o in range(wave.shape[0])])
         add(A, "rows per A at the order centers (median over orders)", f"{rpa:.1f}", "turnbull_es npz")
-        add(A, "S/N of ES per 1 A bin, measured", f"{snm * np.sqrt(rpa / RES_ROWS):.1f}", "S/N per res. element x sqrt(rows per A / 2.15)")
+        add(A, "for comparison: S/N per 1 A from the frame-to-frame rms", f"{snm * np.sqrt(rpa / RES_ROWS):.1f}",
+            "S/N per res. element x sqrt(rows per A / 2.15)")
         # P
         add(A, "phase factor P, min - max over the arm", f"{np.nanmin(z['phase']):.4f} - {np.nanmax(z['phase']):.4f}", "turnbull_es npz")
         # 5. velocity test

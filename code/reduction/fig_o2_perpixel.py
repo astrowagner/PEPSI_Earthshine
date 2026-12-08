@@ -16,13 +16,14 @@ red order m = 80, with 2.15 pixels per resolution element.
 2. Middle: ES = E/BL per pixel (turnbull_es_r.npz, es_adopted; P, a smooth factor,
    drops out in the normalization) over its continuum, in gray, and its median in
    1 A bins, in black.
-3. Bottom: S/N of ES per pixel: ES over its propagated error (photon and read noise
-   of the five DL frames, err_prop_adopted) at every pixel, in gray, with its median
-   in 1 A bins in black; and, in color, the same with the measured error (the
-   scatter of the five frames, err_rms_adopted, standard deviation over sqrt(5)),
-   pooled over each bin (binned_snr), because the measured error of a single pixel
-   rests on five values. The S/N follows the signal: it falls in the absorption
-   lines.
+3. Bottom: S/N of ES per pixel: ES over its error (err_true_adopted of
+   turnbull_earthshine.py: photon and read noise of the DL, SKY, FAR and BL frames,
+   each frame counted once although the SKY and FAR frames enter several DL frames,
+   propagated exactly through the interpolation onto the wavelengths of fiber
+   group 0) at every pixel, in gray, with its median in 1 A bins in black. The S/N
+   follows the signal: it falls in the absorption lines. The interpolation
+   correlates neighboring pixels, so the S/N of a resolution element is less than
+   sqrt(2.15) times that of a pixel; the figure quotes only the per-pixel value.
 
 Rows are removed as in the paper figure (plot_turnbull_es.removed_rows, judged on
 the f = 1 ratio, and 150 rows at each order end).
@@ -63,7 +64,6 @@ from paper_turnbull_figs import (use_v05_style, bin_continuum, CMAP, LABELS, XLA
 
 ORDER_M = 80
 BIN_A = 1.0          # Angstrom
-RES_PIX = 2.15       # pixels per resolution element (qa_plots.py)
 
 
 def order_perpixel(tdir, rows, m=ORDER_M, arm="r"):
@@ -84,10 +84,10 @@ def order_perpixel(tdir, rows, m=ORDER_M, arm="r"):
     -------
     dict
         ``w`` (A), ``norm`` (label of LABELS -> normalized spectrum), ``ratio``
-        (ES over its continuum), ``es`` (ES, not normalized), ``err_prop`` and
-        ``err_rms`` (its propagated and measured errors) and ``snr_prop`` (ES
-        over its propagated error), each an ndarray of shape (n,), with n the
-        number of pixels (rows) of the order; NaN where removed.
+        (ES over its continuum), ``es`` (ES, not normalized), ``err`` (its
+        error, err_true_adopted) and ``snr`` (ES over its error), each an
+        ndarray of shape (n,), with n the number of pixels (rows) of the order;
+        NaN where removed.
     """
     z = np.load(os.path.join(tdir, f"turnbull_es_{arm}.npz"))
     fb = np.asarray(z["f_fiber"], float)[None, :, None]
@@ -103,7 +103,7 @@ def order_perpixel(tdir, rows, m=ORDER_M, arm="r"):
     i = int(np.where(np.asarray(z["m"]) == m)[0][0])
     w = z["wave"][i]
     rpa = 2.0 / abs(w[4051] - w[4049])                       # pixels per Angstrom
-    bad = removed_rows(z, i) | ~np.isfinite(z["err_prop_adopted"][i])
+    bad = removed_rows(z, i) | ~np.isfinite(z["err_true_adopted"][i])
     edge = np.zeros(w.size, bool); edge[:T.EDGE] = True; edge[-T.EDGE:] = True
     norm = {lab: cont_norm(T.onto(a, wave, i, gs)) for lab, a in zip(LABELS[:3], (BL, DL, SK))}
     e = np.where(bad, np.nan, T.onto(Em, wave, i, gs))
@@ -113,55 +113,11 @@ def order_perpixel(tdir, rows, m=ORDER_M, arm="r"):
     cr = bin_continuum(w, es, rpa)
     out = dict(w=w, norm={lab: np.where(edge, np.nan, v) for lab, v in norm.items()},
                ratio=es / np.where(cr > CONT_MIN * np.nanmedian(cr), cr, np.nan),
-               es=es, err_prop=np.asarray(z["err_prop_adopted"][i], float), err_rms=np.asarray(z["err_rms_adopted"][i], float))
-    out["snr_prop"] = es / out["err_prop"]
-    for k in ("ratio", "es", "err_prop", "err_rms", "snr_prop"):
+               es=es, err=np.asarray(z["err_true_adopted"][i], float))
+    out["snr"] = es / out["err"]
+    for k in ("ratio", "es", "err", "snr"):
         out[k] = np.where(edge, np.nan, out[k])
     return out
-
-
-def binned_snr(w, es, err_prop, err_rms, width):
-    """Return the typical S/N per pixel in wavelength bins, with the propagated and with the measured error.
-
-    With the propagated error, the S/N of a bin is the median over its pixels
-    of ES / err_prop. With the measured (frame-to-frame) error, that median is
-    divided by sqrt(mean(err_rms^2 / err_prop^2)) over the bin: the propagated
-    error carries the shape of the noise within the bin (it rises sharply in the
-    absorption lines, where BL is faint), and the mean squared ratio scales it
-    to the measured scatter without the bias of a per-pixel ratio. That bias
-    arises because err_rms of a pixel rests on five frames: the median of its
-    inverse is about 9% high (median of chi^2 with 4 degrees of freedom, 3.357,
-    against its mean, 4), whereas the mean of err_rms^2 is unbiased. The bins
-    are those of share_full_spectrum.binned.
-
-    Parameters
-    ----------
-    w, es, err_prop, err_rms : ndarray, shape (n,)
-        Wavelengths (A), ES, and its propagated and measured errors per pixel
-        (NaN ignored), with n the number of pixels.
-    width : float
-        Bin width, A.
-
-    Returns
-    -------
-    wb, s_prop, s_meas : ndarray, shape (k,)
-        Bin centers (median wavelength of the valid pixels) and S/N per pixel
-        with the propagated and with the measured error (bins with fewer than
-        5 valid pixels dropped), with k the number of bins kept.
-    """
-    ok = np.isfinite(w) & np.isfinite(es) & np.isfinite(err_prop) & np.isfinite(err_rms) & (err_prop > 0)
-    if ok.sum() < 5:
-        return np.array([]), np.array([]), np.array([])
-    edges = np.arange(np.nanmin(w[ok]), np.nanmax(w[ok]) + width, width)
-    idx = np.digitize(w[ok], edges)
-    r = es[ok] / err_prop[ok]
-    q = (err_rms[ok] / err_prop[ok]) ** 2
-    wb, sp, sm = [], [], []
-    for k in np.unique(idx):
-        s = idx == k
-        if s.sum() >= 5:
-            wb.append(np.median(w[ok][s])); sp.append(np.median(r[s])); sm.append(np.median(r[s]) / np.sqrt(np.mean(q[s])))
-    return np.array(wb), np.array(sp), np.array(sm)
 
 
 def axis_range(y, lo, hi, step):
@@ -197,8 +153,8 @@ def figure(d):
     -------
     fig : matplotlib.figure.Figure
         The figure (saved by the caller).
-    med : tuple of float
-        Median S/N per pixel over the plotted range, propagated and measured.
+    med : float
+        Median over the 1 A bins plotted of the binned median S/N per pixel.
     """
     use_v05_style()
     w = d["w"]
@@ -225,19 +181,18 @@ def figure(d):
     axs[1].text(0.995, 0.04, NOTE_REMOVED, transform=axs[1].transAxes, ha="right", va="bottom", fontsize=8, color="0.3",
                 bbox=box, zorder=6)
     # bottom: S/N
-    axs[2].plot(w, d["snr_prop"], lw=0.5, color="0.6", rasterized=True, label="ES / Propagated Error, Per Pixel")
-    wb, sp, sm = binned_snr(w, d["es"], d["err_prop"], d["err_rms"], BIN_A)
-    axs[2].plot(wb, sp, lw=1.0, color="k", label=f"Median in {BIN_A:.0f} A Bins")
-    axs[2].plot(wb, sm, lw=1.0, color=CMAP(0.35), label=f"Same With the Frame-to-Frame Error, {BIN_A:.0f} A Bins")
+    axs[2].plot(w, d["snr"], lw=0.5, color="0.6", rasterized=True, label="ES / Its Error, Per Pixel")
+    wb, sb = binned(w, d["snr"], BIN_A)
+    axs[2].plot(wb, sb, lw=1.0, color="k", label=f"Median in {BIN_A:.0f} A Bins")
     axs[2].axhline(0, color="k", lw=0.5)
-    s_lo, s_hi = axis_range(d["snr_prop"][sel], -1.0, 6.0, 1.0)
+    s_lo, s_hi = axis_range(d["snr"][sel], -1.0, 6.0, 1.0)
     axs[2].set_ylim(s_lo, s_hi)
     axs[2].set_ylabel("S/N of ES per Pixel")
-    axs[2].legend(loc="upper left", fontsize=8.5, ncol=3)
-    inb = (wb >= O2[0]) & (wb <= O2[1])                   # bins inside the plotted range
-    med = (float(np.median(sp[inb])), float(np.median(sm[inb])))
-    axs[2].text(0.995, 0.04, f"Median Over the Bins Plotted: {med[0]:.1f} (Propagated), {med[1]:.1f} (Frame-to-Frame) per Pixel; "
-                f"per Resolution Element ({RES_PIX} Pixels), {np.sqrt(RES_PIX):.2f} Times Higher",
+    axs[2].legend(loc="upper left", fontsize=8.5, ncol=2)
+    wb, sb = np.asarray(wb), np.asarray(sb)
+    inb = (wb >= O2[0]) & (wb <= O2[1]) & np.isfinite(sb)  # bins inside the plotted range
+    med = float(np.median(sb[inb]))
+    axs[2].text(0.995, 0.04, f"Median Over the Bins Plotted: {med:.1f} per Pixel",
                 transform=axs[2].transAxes, ha="right", va="bottom", fontsize=8, color="0.3", bbox=box, zorder=6)
     # band windows, placed as in the paper figure (there: ES axis -0.4 to 1.5, bar at 1.33, ticks +-0.035, label 0.03 above)
     sc = (r_hi - r_lo) / 1.9
@@ -276,10 +231,10 @@ def main(tdir, out_pdf):
     # 1. Earthshine E = (DL - SKY) - (f - 1)(SKY - FAR) per DL frame (f per fiber image), mean of the 5 frames; target fibers F2 and F3 summed.
     # 2. No smoothing: every curve at one detector row (pixel); BL, DL, SKY over their running 95th-percentile continua, E and ES = E/BL over the 90th percentile of their 1 A bin medians.
     # 3. Black: medians in 1 A bins. Rows removed as in the paper figure.
-    # 4. S/N of ES per pixel: ES over its propagated photon and read-noise error (gray; black, 1 A medians); color: the same scaled to the frame-to-frame scatter of the 5 DL frames, pooled per 1 A bin.
+    # 4. S/N of ES per pixel: ES over its photon and read-noise error with every DL, SKY, FAR and BL frame counted once, propagated exactly through the resampling onto common wavelengths (gray; black, 1 A medians).
     fig.savefig(out_pdf, dpi=DPI)
     plt.close(fig)
-    print(f"median S/N of ES per pixel, {O2[0]}-{O2[1]} A: {med[0]:.2f} propagated, {med[1]:.2f} frame-to-frame")
+    print(f"median S/N of ES per pixel, {O2[0]}-{O2[1]} A: {med:.2f}")
 
 
 if __name__ == "__main__":

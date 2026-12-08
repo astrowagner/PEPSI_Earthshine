@@ -70,6 +70,12 @@ content checksums with which two runs can be compared.
 | `snr_summary.py` | S/N summary of the products |
 | `diag_cr_blue.py` | Cosmic-ray replacement test on the bright frames |
 | `diag_background.py`, `run_extract_bgamp.sh` | Comparison of two scattered-light background models |
+| `fig_o2_perpixel.py` | O2 A band figure at the native sampling, with the S/N of ES per pixel |
+| `diag_far_sky.py`, `diag_error_budget.py` | Noise and level of the far-sky frame; error of the mean ES with the shared SKY and FAR frames counted once, checked by Monte Carlo |
+| `diag_sky_model.py`, `diag_sky_telluric.py` | Tests of a SKY model built on BL, with telluric and solar line-depth terms |
+| `diag_fixed_pattern.py` | Search for a fixed row pattern in SKY/BL |
+| `diag_optimal_extraction.py` | Expected S/N gain of optimal extraction on one DL and one SKY frame |
+| `diag_background_2d.py` | A smooth 2D scattered-light model compared with the amplifier-wise background on the FAR, SKY, DL and BL frames |
 | `compare_versions.py`, `compare_figure_data.py` | Comparison of two reductions and of two versions of the full-spectrum figure data |
 | `package_release.py` | Zip and checksums of a preliminary release |
 | `quicklook_*.py` | Quick looks made during the night |
